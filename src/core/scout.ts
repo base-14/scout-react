@@ -12,6 +12,7 @@ import {
 } from '@opentelemetry/api';
 import { logs, type Logger as OtelLogger } from '@opentelemetry/api-logs';
 import { ATTR } from './attributes';
+import { debugIdsForStack } from './debug-ids';
 import { isSdkOriginStack } from './sdk-origin';
 import { SPAN, BREADCRUMB_TYPE, ERROR_CLASS_SPANS } from './spans';
 import { METRIC } from './metrics';
@@ -753,6 +754,8 @@ export class Scout {
     if (causes.length > 0) {
       attrs[ATTR.ERROR_CAUSES_JSON] = JSON.stringify(causes).slice(0, 4000);
     }
+    const debugIds = debugIdsForStack(stack);
+    if (debugIds) attrs[ATTR.ERROR_DEBUG_IDS] = JSON.stringify(debugIds);
     try {
       const handling = new Error('handling-stack').stack ?? '';
       attrs[ATTR.ERROR_HANDLING_STACK] = handling.slice(0, 2000);
@@ -795,6 +798,8 @@ export class Scout {
     if (causes.length > 0) {
       attrs[ATTR.ERROR_CAUSES_JSON] = JSON.stringify(causes).slice(0, 4000);
     }
+    const debugIds = debugIdsForStack(stack);
+    if (debugIds) attrs[ATTR.ERROR_DEBUG_IDS] = JSON.stringify(debugIds);
     attrs[ATTR.ERROR_FINGERPRINT] = fingerprint;
     this.emitSpan(SPAN.ERROR, attrs, { status: SpanStatusCode.ERROR });
     if (!sdkOrigin) this.errorCounter?.add(1, { handled: 'false' });

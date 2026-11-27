@@ -14,6 +14,18 @@ export default [
     },
     js.configs.recommended,
     {
+        // Build-time code that runs in Node (Metro integration, release scripts).
+        files: ['metro/**/*.cjs', 'scripts/**/*.mjs'],
+        languageOptions: {
+            globals: {
+                process: 'readonly',
+                Buffer: 'readonly',
+                console: 'readonly',
+                URL: 'readonly',
+            },
+        },
+    },
+    {
         files: ['src/**/*.ts', 'src/**/*.tsx'],
         languageOptions: {
             parser: tsParser,

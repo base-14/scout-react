@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Scout } from './scout';
 import { ATTR } from './attributes';
 import { SPAN } from './spans';
@@ -450,5 +450,46 @@ describe('view counters', () => {
   it('still counts a real crash', async () => {
     const counters = await countersFor(SPAN.APP_CRASH);
     expect(counters['view.crash.count']).toBe(1);
+  });
+});
+
+describe('error spans carry the debug IDs of the bundles in their stack', () => {
+  const BUNDLE = '/data/data/com.lagom/files/bundle-store/01a21412/index.android.bundle';
+  const ID = 'a3e9d0c4-7b21-4f6e-8d55-91c0b2e7f6a8';
+  const g = globalThis as { __scoutDebugIds?: Record<string, string> };
+  let recorder: Recorder;
+  const hermesError = (msg: string) => {
+    const e = new Error(msg);
+    e.stack = `Error: ${msg}\n    at checkout (address at ${BUNDLE}:1:120)\n    at map (native)`;
+    return e;
+  };
+  beforeEach(() => {
+    recorder = makeRecorder();
+  });
+  afterEach(() => {
+    delete g.__scoutDebugIds;
+  });
+
+  it('reportError adds error.debug_ids when the bundle registered one', async () => {
+    g.__scoutDebugIds = { [`Error\n    at global (address at ${BUNDLE}:1:217)`]: ID };
+    const s = await makeScout();
+    s.reportError(hermesError('boom'));
+    const span = recorder.spans().find((sp) => sp.name === SPAN.ERROR);
+    expect(JSON.parse(String(span?.attributes[ATTR.ERROR_DEBUG_IDS]))).toEqual({ [BUNDLE]: ID });
+  });
+
+  it('reportUncaught adds error.debug_ids too', async () => {
+    g.__scoutDebugIds = { [`Error\n    at global (address at ${BUNDLE}:1:217)`]: ID };
+    const s = await makeScout();
+    s.reportUncaught(hermesError('fatal'));
+    const span = recorder.spans().find((sp) => sp.name === SPAN.ERROR);
+    expect(JSON.parse(String(span?.attributes[ATTR.ERROR_DEBUG_IDS]))).toEqual({ [BUNDLE]: ID });
+  });
+
+  it('omits error.debug_ids for an app built without the Metro plugin', async () => {
+    const s = await makeScout();
+    s.reportError(hermesError('boom'));
+    const span = recorder.spans().find((sp) => sp.name === SPAN.ERROR);
+    expect(span?.attributes[ATTR.ERROR_DEBUG_IDS]).toBeUndefined();
   });
 });

@@ -43,6 +43,10 @@
     "./babel-plugin": {
       "types": "./babel-plugin/index.d.cts",
       "default": "./babel-plugin/index.cjs"
+    },
+    "./metro": {
+      "types": "./metro/index.d.cts",
+      "default": "./metro/index.cjs"
     }
   },
   "typesVersions": {
@@ -64,6 +68,7 @@
     "android/src",
     "android/build.gradle",
     "babel-plugin",
+    "metro",
     "expo-module.config.json",
     "README.md",
     "LICENSE"

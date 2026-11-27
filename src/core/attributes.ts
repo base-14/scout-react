@@ -117,6 +117,12 @@ export const ATTR = {
   /** `app` or `sdk` — whether the error came from application code or from inside the SDK bundle. */
   ERROR_ORIGIN: 'error.origin',
   ERROR_CAUSES_JSON: 'error.causes_json',
+  /**
+   * JSON `{ "<bundle file>": "<debug id>" }` for the JS bundles in the stack,
+   * from the Scout Metro plugin's per-bundle registration. Lets the backend
+   * pick each frame's exact source map, OTA updates included.
+   */
+  ERROR_DEBUG_IDS: 'error.debug_ids',
   ERROR_WAS_TRUNCATED: 'error.was_truncated',
   ERROR_TIME_SINCE_APP_START_MS: 'error.time_since_app_start_ms',
   ERROR_CSP_DISPOSITION: 'error.csp.disposition',
