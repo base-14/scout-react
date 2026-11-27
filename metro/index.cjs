@@ -4,11 +4,20 @@
  * (TC39 source-map "Debug ID" proposal) so errors can be matched to the exact
  * source map that built them — store builds and OTA updates alike.
  *
+ * Expo projects (Expo's serializer already writes debugId into release maps):
+ *
  *   // metro.config.js
+ *   const { getScoutExpoConfig } = require('@base-14/scout-react/metro');
+ *   module.exports = getScoutExpoConfig(__dirname);
+ *
+ * Bare React Native projects:
+ *
  *   const { withScoutConfig } = require('@base-14/scout-react/metro');
  *   module.exports = withScoutConfig(getDefaultConfig(__dirname));
  *
- * For a release bundle the serializer:
+ * Either way every release bundle starts with a one-line prelude that records
+ * `new Error().stack` under the bundle's debug ID (see below). For bare
+ * React Native, the serializer:
  *   1. prepends a one-line prelude module that records `new Error().stack`
  *      (which names the file the bundle runs from) under the debug ID in
  *      `globalThis.__scoutDebugIds` — the SDK reads it when reporting errors;
@@ -30,11 +39,14 @@ const DEBUG_ID_MODULE_PATH = '__scout_debug_id__';
 // Same length as a UUID, so replacing it never shifts columns on its line.
 const DEBUG_ID_PLACEHOLDER = '5c0d0de1-d000-4000-8000-00005c007d1d';
 
-const PRELUDE_CODE =
-  '!function(){try{var g="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof self?self:{};' +
-  'var s=(new Error).stack;if(s){(g.__scoutDebugIds=g.__scoutDebugIds||{})[s]="' +
-  DEBUG_ID_PLACEHOLDER +
-  '";}}catch(e){}}();';
+function preludeCode(debugId) {
+  return (
+    '!function(){try{var g="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof global?global:"undefined"!=typeof self?self:{};' +
+    'var s=(new Error).stack;if(s){(g.__scoutDebugIds=g.__scoutDebugIds||{})[s]="' +
+    debugId +
+    '";}}catch(e){}}();'
+  );
+}
 
 /** UUID v4-shaped ID from SHA-256 of `code`. */
 function debugIdFor(code) {
@@ -55,16 +67,17 @@ function countingSet() {
 }
 
 /** The prelude as a Metro script module (emitted as-is, covered by the map). */
-function createPreludeModule() {
+function createPreludeModule(debugId = DEBUG_ID_PLACEHOLDER) {
+  const code = preludeCode(debugId);
   return {
     path: DEBUG_ID_MODULE_PATH,
     dependencies: new Map(),
     inverseDependencies: countingSet(),
-    getSource: () => Buffer.from(PRELUDE_CODE),
+    getSource: () => Buffer.from(code),
     output: [
       {
         type: 'js/script/virtual',
-        data: { code: PRELUDE_CODE, lineCount: 1, map: [], functionMap: null },
+        data: { code, lineCount: 1, map: [], functionMap: null },
       },
     ],
   };
@@ -131,9 +144,29 @@ function createScoutSerializer(inner, deps = {}) {
   };
 }
 
+/**
+ * Expo marks its serializer: getDefaultConfig's outer wrapper carries
+ * `__originalSerializer`, the inner one `__expoSerializer`.
+ */
+function isExpoSerializer(serializer) {
+  return (
+    !!serializer &&
+    (serializer.__expoSerializer === true || '__originalSerializer' in serializer)
+  );
+}
+
 /** Returns `config` with its serializer wrapped by the Scout debug-ID serializer. */
 function withScoutConfig(config, deps) {
   const serializer = (config && config.serializer) || {};
+  if (isExpoSerializer(serializer.customSerializer)) {
+    // Expo's serializer has output modes (e.g. the asset list `expo export:embed`
+    // uses) that a wrapper can't post-process; Expo exposes a pre-module hook
+    // that receives its own debug ID instead.
+    throw new Error(
+      '@base-14/scout-react/metro: this is an Expo Metro config — use ' +
+        'getScoutExpoConfig(__dirname) instead of withScoutConfig(getDefaultConfig(__dirname))',
+    );
+  }
   return {
     ...config,
     serializer: {
@@ -143,7 +176,36 @@ function withScoutConfig(config, deps) {
   };
 }
 
+/**
+ * Expo `unstable_beforeAssetSerializationPlugins` entry: prepends the prelude
+ * carrying the debug ID Expo computed for this bundle (and writes into its
+ * source map). Expo passes no ID for dev bundles or inline maps.
+ */
+function scoutExpoSerializerPlugin({ premodules, debugId }) {
+  if (!debugId) return premodules;
+  return [createPreludeModule(debugId), ...premodules];
+}
+
+/**
+ * Expo's `getDefaultConfig` with the Scout debug-ID plugin added after any
+ * plugins the caller passes. `deps.getDefaultConfig` overrides Expo's, for tests.
+ */
+function getScoutExpoConfig(projectRoot, options = {}, deps = {}) {
+  const getDefaultConfig =
+    deps.getDefaultConfig ||
+    require(require.resolve('expo/metro-config', { paths: [projectRoot] })).getDefaultConfig;
+  return getDefaultConfig(projectRoot, {
+    ...options,
+    unstable_beforeAssetSerializationPlugins: [
+      ...(options.unstable_beforeAssetSerializationPlugins || []),
+      scoutExpoSerializerPlugin,
+    ],
+  });
+}
+
 module.exports = {
+  getScoutExpoConfig,
+  scoutExpoSerializerPlugin,
   withScoutConfig,
   createScoutSerializer,
   debugIdFor,

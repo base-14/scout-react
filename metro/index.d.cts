@@ -13,3 +13,18 @@ export declare function createScoutSerializer(inner: unknown): (...args: unknown
 export declare function debugIdFor(code: string): string;
 export declare const DEBUG_ID_PLACEHOLDER: string;
 export declare const DEBUG_ID_MODULE_PATH: string;
+
+/**
+ * Expo's `getDefaultConfig(projectRoot, options)` with the Scout debug-ID
+ * pre-module plugin added. Use this instead of `withScoutConfig` in Expo projects.
+ */
+export declare function getScoutExpoConfig(
+  projectRoot: string,
+  options?: { unstable_beforeAssetSerializationPlugins?: unknown[]; [key: string]: unknown },
+): MetroConfig;
+/** Expo `unstable_beforeAssetSerializationPlugins` entry used by `getScoutExpoConfig`. */
+export declare function scoutExpoSerializerPlugin(input: {
+  graph: unknown;
+  premodules: unknown[];
+  debugId?: string;
+}): unknown[];

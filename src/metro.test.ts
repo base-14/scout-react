@@ -115,6 +115,49 @@ describe('withScoutConfig', () => {
   });
 });
 
+describe('Expo integration', () => {
+  const ID = 'a3e9d0c4-7b21-4f6e-8d55-91c0b2e7f6a8';
+  const premodule = { path: 'polyfill.js', output: [{ type: 'js/script', data: { code: 'p()' } }] };
+
+  it("registers Expo's own debug ID in a prelude ahead of the other pre-modules", () => {
+    const out = metro.scoutExpoSerializerPlugin({ graph, premodules: [premodule], debugId: ID });
+    expect(out).toHaveLength(2);
+    expect(out[0].path).toBe('__scout_debug_id__');
+    expect(out[0].output[0].type).toBe('js/script/virtual');
+    expect(out[0].output[0].data.code).toContain(`"${ID}"`);
+    expect(out[0].output[0].data.code).not.toContain(metro.DEBUG_ID_PLACEHOLDER);
+    expect(out[1]).toBe(premodule);
+  });
+
+  it('adds nothing when Expo has no debug ID (dev server, inline maps)', () => {
+    const premodules = [premodule];
+    expect(metro.scoutExpoSerializerPlugin({ graph, premodules, debugId: undefined })).toBe(premodules);
+  });
+
+  it('getScoutExpoConfig passes the plugin to Expo after the caller’s own plugins', () => {
+    const calls: { projectRoot: string; options: { unstable_beforeAssetSerializationPlugins: unknown[]; mode?: string } }[] = [];
+    const own = () => [];
+    const getDefaultConfig = (projectRoot: string, options: never) => {
+      calls.push({ projectRoot, options });
+      return { serializer: {} };
+    };
+    metro.getScoutExpoConfig('/app', { mode: 'exotic', unstable_beforeAssetSerializationPlugins: [own] }, { getDefaultConfig });
+    expect(calls[0]?.projectRoot).toBe('/app');
+    expect(calls[0]?.options.mode).toBe('exotic');
+    expect(calls[0]?.options.unstable_beforeAssetSerializationPlugins).toEqual([own, metro.scoutExpoSerializerPlugin]);
+  });
+
+  it('withScoutConfig refuses an Expo serializer and points to getScoutExpoConfig', () => {
+    // getDefaultConfig's serializer is wrapped once more and only carries
+    // __originalSerializer (checked against @expo/metro-config 0.20).
+    const fromGetDefaultConfig = Object.assign(async () => '', { __originalSerializer: null });
+    const inner = Object.assign(async () => '', { __expoSerializer: true });
+    for (const customSerializer of [fromGetDefaultConfig, inner]) {
+      expect(() => metro.withScoutConfig({ serializer: { customSerializer } })).toThrow(/getScoutExpoConfig/);
+    }
+  });
+});
+
 describe('copyDebugId (Metro map → Hermes-composed map)', () => {
   let dir = '';
   afterEach(() => {
