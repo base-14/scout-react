@@ -100,6 +100,48 @@ describe('Scout Metro serializer', () => {
   });
 });
 
+describe('Scout Metro serializer never breaks a build', () => {
+  it('falls back to the normal bundle, with a warning, when a debug-ID step fails', async () => {
+    const warnings: string[] = [];
+    const serializer = metro.createScoutSerializer(stringSerializer, {
+      sourceMapString: () => {
+        throw new Error('metro internals moved');
+      },
+      warn: (m: string) => warnings.push(m),
+    });
+    const out = await serializer('index.js', [], graph, release);
+    expect(out).toBe(joinCode([]));
+    expect(warnings.join(' ')).toMatch(/could not add a debug ID.*metro internals moved/);
+  });
+
+  it('falls back when the inner serializer drops the prelude', async () => {
+    const warnings: string[] = [];
+    const dropping = async () => '__d(function(){/* app */});';
+    const serializer = metro.createScoutSerializer(dropping, { sourceMapString: fakeSourceMap, warn: (m: string) => warnings.push(m) });
+    const out = await serializer('index.js', [], graph, release);
+    expect(out).toBe('__d(function(){/* app */});');
+    expect(warnings.join(' ')).toMatch(/prelude/);
+  });
+
+  it("reuses a debugId another tool (e.g. Sentry) already wrote, instead of overwriting it", async () => {
+    const sentry = async (_e: string, pre: Mod[]) => ({
+      code: joinCode(pre) + '\n//# debugId=11111111-2222-4333-8444-555555555555',
+      map: JSON.stringify({ version: 3, sources: [], names: [], mappings: '', debugId: '11111111-2222-4333-8444-555555555555' }),
+    });
+    const out = await metro.createScoutSerializer(sentry, { sourceMapString: fakeSourceMap })('index.js', [], graph, release);
+    expect(JSON.parse(out.map).debugId).toBe('11111111-2222-4333-8444-555555555555');
+    expect(out.code).toContain('"11111111-2222-4333-8444-555555555555"');
+    expect(out.code.match(/\/\/# debugId=/g)).toHaveLength(1);
+  });
+});
+
+describe('the prelude module', () => {
+  it('maps its line to itself, so its source survives into the Hermes-composed map', () => {
+    const [pre] = metro.scoutExpoSerializerPlugin({ graph, premodules: [], debugId: 'a3e9d0c4-7b21-4f6e-8d55-91c0b2e7f6a8' });
+    expect(pre.output[0].data.map.length).toBeGreaterThan(0);
+  });
+});
+
 describe('withScoutConfig', () => {
   it('wraps the existing serializer (e.g. Expo’s) and keeps the rest of the config', async () => {
     const config = {
@@ -179,6 +221,25 @@ describe('copyDebugId (Metro map → Hermes-composed map)', () => {
     const out = JSON.parse(readFileSync(composed, 'utf8'));
     expect(out.debugId).toBe(id);
     expect(out.x_hermes_function_offsets).toEqual({});
+  });
+
+  it('warns when the Metro map has a debug ID but no prelude (it was stripped or never added)', () => {
+    dir = mkdtempSync(join(tmpdir(), 'scout-debug-id-'));
+    const id = 'a3e9d0c4-7b21-4f6e-8d55-91c0b2e7f6a8';
+    const packager = write('packager.map', { version: 3, debugId: id, sources: ['index.js'], mappings: '' });
+    const composed = write('composed.map', { version: 3, mappings: '' });
+    const warnings: string[] = [];
+    expect(copyDebugId(packager, composed, { warn: (m: string) => warnings.push(m) })).toBe(id);
+    expect(warnings.join(' ')).toMatch(/prelude/);
+  });
+
+  it('stays quiet when the prelude is there', () => {
+    dir = mkdtempSync(join(tmpdir(), 'scout-debug-id-'));
+    const packager = write('packager.map', { version: 3, debugId: 'x', sources: ['__scout_debug_id__', 'index.js'], mappings: '' });
+    const composed = write('composed.map', { version: 3, mappings: '' });
+    const warnings: string[] = [];
+    copyDebugId(packager, composed, { warn: (m: string) => warnings.push(m) });
+    expect(warnings).toEqual([]);
   });
 
   it('refuses a Metro map without a debug ID (plugin not configured)', () => {

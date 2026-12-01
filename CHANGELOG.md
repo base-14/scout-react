@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Debug IDs for React Native bundles, so JS errors match their exact source
+  map, OTA updates included.** New `@base-14/scout-react/metro` entry:
+  `getScoutExpoConfig(projectRoot)` for Expo (uses Expo's own debug ID through
+  its pre-module hook) and `withScoutConfig(config)` for bare React Native.
+  Each release bundle gets a one-line prelude that records its debug ID under
+  the file it loaded from; the map gets `debugId` (TC39 source-map Debug ID).
+  Dev bundles are untouched. If a debug ID can't be added the build continues
+  without one and warns; a `debugId` another tool (e.g. Sentry) already wrote is
+  reused, not overwritten.
+- **`metro/copy-debug-id.cjs`** copies the debug ID into the Hermes-composed
+  map, which `compose-source-maps.js` drops, and warns when the bundle lacks the
+  prelude.
+- **`error.debug_ids` on JS error spans** (`reportError`, uncaught errors, error
+  boundaries): `{ "<bundle file>": "<debug id>" }` for the bundles in the
+  stack. Absent for apps built without the Metro integration.
+
 ## [0.1.26] - 2026-11-27
 
 ### Fixed

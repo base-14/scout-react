@@ -15,12 +15,23 @@
  */
 const fs = require('fs');
 
-function copyDebugId(packagerMapPath, composedMapPath) {
+const PRELUDE_SOURCE = '__scout_debug_id__';
+
+function copyDebugId(packagerMapPath, composedMapPath, opts = {}) {
+  const warn = opts.warn || ((m) => process.stderr.write(m + '\n'));
   const packager = JSON.parse(fs.readFileSync(packagerMapPath, 'utf8'));
   const debugId = packager.debugId || packager.debug_id;
   if (typeof debugId !== 'string' || debugId === '') {
     throw new Error(
-      `${packagerMapPath} has no debugId: build with withScoutConfig from @base-14/scout-react/metro`,
+      `${packagerMapPath} has no debugId: build with getScoutExpoConfig or withScoutConfig from @base-14/scout-react/metro`,
+    );
+  }
+  // The map has an ID, but if the bundle lacks the prelude the app never reports it.
+  if (!Array.isArray(packager.sources) || !packager.sources.includes(PRELUDE_SOURCE)) {
+    warn(
+      `warning: ${packagerMapPath} has a debugId but no Scout prelude: the app won't report this ID, ` +
+        'so its errors match by app version and build only. Check that metro.config.js uses ' +
+        'getScoutExpoConfig or withScoutConfig from @base-14/scout-react/metro.',
     );
   }
   const composed = JSON.parse(fs.readFileSync(composedMapPath, 'utf8'));

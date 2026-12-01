@@ -57,9 +57,22 @@ function debugIdFor(code) {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
+/**
+ * Metro internals from the app's Metro: `metro/private/*` (newer Metro exposes
+ * only that), then `metro/src/*` for older releases.
+ */
+function requireMetro(rel) {
+  try {
+    return require('metro/private/' + rel);
+  } catch (e) {
+    if (!e || (e.code !== 'MODULE_NOT_FOUND' && e.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED')) throw e;
+    return require('metro/src/' + rel);
+  }
+}
+
 function countingSet() {
   try {
-    const CountingSet = require('metro/src/lib/CountingSet').default;
+    const CountingSet = requireMetro('lib/CountingSet').default;
     return new CountingSet();
   } catch {
     return new Set();
@@ -77,23 +90,35 @@ function createPreludeModule(debugId = DEBUG_ID_PLACEHOLDER) {
     output: [
       {
         type: 'js/script/virtual',
-        data: { code, lineCount: 1, map: [], functionMap: null },
+        // One mapping (line 1, column 0 to itself), so the prelude keeps its
+        // source through Hermes composition: copy-debug-id and the upload can
+        // then see it was injected.
+        data: { code, lineCount: 1, map: [[1, 0, 1, 0]], functionMap: null },
       },
     ],
   };
 }
 
 function metroDefaultSerializer(entryPoint, preModules, graph, options) {
-  const baseJSBundle = require('metro/src/DeltaBundler/Serializers/baseJSBundle');
-  const bundleToString = require('metro/src/lib/bundleToString');
+  const baseJSBundle = requireMetro('DeltaBundler/Serializers/baseJSBundle');
+  const bundleToString = requireMetro('lib/bundleToString');
   return bundleToString(baseJSBundle(entryPoint, preModules, graph, options)).code;
 }
 
 function metroSourceMapString(modules, options) {
-  return require('metro/src/DeltaBundler/Serializers/sourceMapString').sourceMapString(
-    modules,
-    options,
-  );
+  return requireMetro('DeltaBundler/Serializers/sourceMapString').sourceMapString(modules, options);
+}
+
+/** A debug ID already in a map (another tool's, e.g. Sentry's), or undefined. */
+function existingDebugId(map) {
+  if (map == null) return undefined;
+  try {
+    const json = typeof map === 'string' ? JSON.parse(map) : map;
+    const id = json.debugId || json.debug_id;
+    return typeof id === 'string' && id !== '' ? id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The modules in bundle order, as Metro's Server sorts them for the map. */
@@ -117,20 +142,25 @@ function withDebugIdInMap(map, debugId) {
 function createScoutSerializer(inner, deps = {}) {
   const serializeDefault = deps.defaultSerializer || metroDefaultSerializer;
   const sourceMapString = deps.sourceMapString || metroSourceMapString;
+  const warn = deps.warn || ((m) => console.warn(m));
   const run = (entryPoint, preModules, graph, options) =>
     inner
       ? inner(entryPoint, preModules, graph, options)
       : serializeDefault(entryPoint, preModules, graph, options);
 
-  return async function scoutSerializer(entryPoint, preModules, graph, options) {
-    if (options && options.dev) {
-      return run(entryPoint, preModules, graph, options);
-    }
+  const stamp = async (entryPoint, preModules, graph, options) => {
     const modules = [createPreludeModule(), ...preModules];
     const out = await run(entryPoint, modules, graph, options);
-    const rawCode = typeof out === 'string' ? out : out.code;
-    const debugId = debugIdFor(rawCode);
-    const code = `${rawCode.split(DEBUG_ID_PLACEHOLDER).join(debugId)}\n//# debugId=${debugId}`;
+    const rawCode = typeof out === 'string' ? out : out && out.code;
+    if (typeof rawCode !== 'string' || !rawCode.includes(DEBUG_ID_PLACEHOLDER)) {
+      throw new Error('the serializer did not emit the prelude');
+    }
+    // Another tool (e.g. Sentry) may have given the bundle its debug ID already:
+    // keep it, so both tools agree on one ID.
+    const given = typeof out === 'string' ? undefined : existingDebugId(out.map);
+    const debugId = given || debugIdFor(rawCode);
+    let code = rawCode.split(DEBUG_ID_PLACEHOLDER).join(debugId);
+    if (!/\/\/# debugId=/.test(code)) code += `\n//# debugId=${debugId}`;
     const map =
       typeof out !== 'string' && out.map != null
         ? out.map
@@ -140,7 +170,23 @@ function createScoutSerializer(inner, deps = {}) {
             shouldAddToIgnoreList: options.shouldAddToIgnoreList,
             getSourceUrl: options.getSourceUrl,
           });
-    return { code, map: withDebugIdInMap(map, debugId) };
+    return { code, map: given ? map : withDebugIdInMap(map, debugId) };
+  };
+
+  return async function scoutSerializer(entryPoint, preModules, graph, options) {
+    if (options && options.dev) {
+      return run(entryPoint, preModules, graph, options);
+    }
+    try {
+      return await stamp(entryPoint, preModules, graph, options);
+    } catch (e) {
+      // A debug ID is never worth a broken build: bundle as if the plugin were off.
+      warn(
+        '@base-14/scout-react/metro: could not add a debug ID (' + (e && e.message) + '); ' +
+          'bundling without one. Errors from this build match source maps by app version and build only.',
+      );
+      return run(entryPoint, preModules, graph, options);
+    }
   };
 }
 

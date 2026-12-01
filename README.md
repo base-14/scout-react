@@ -133,6 +133,37 @@ export default function App() {
 
 On Android USB devices, the OTLP endpoint runs on your dev machine — point it at `http://localhost:<port>` and run `adb reverse tcp:<port> tcp:<port>` so the phone forwards through USB. iOS simulator shares the host network so `localhost` works directly.
 
+### Readable JS stack traces (source maps, OTA updates included)
+
+Release builds report JS errors as Hermes bytecode offsets (`at checkout (address at index.android.bundle:1:9945)`). Scout turns them back into your functions, files and lines with the build's source map. To match each error to the **exact** map, including over-the-air (OTA) updates, which share their build's version and build number, give every release bundle a debug ID (TC39 source-map Debug ID) in `metro.config.js`:
+
+```js
+// Expo
+const { getScoutExpoConfig } = require('@base-14/scout-react/metro');
+const config = getScoutExpoConfig(__dirname); // instead of getDefaultConfig(__dirname)
+module.exports = config;
+
+// Bare React Native
+const { getDefaultConfig } = require('@react-native/metro-config');
+const { withScoutConfig } = require('@base-14/scout-react/metro');
+module.exports = withScoutConfig(getDefaultConfig(__dirname));
+```
+
+Each release bundle then starts with a one-line prelude that records its debug ID when it loads, and the SDK adds `error.debug_ids` (`{ bundle file: debug ID }`) to every JS error. Dev bundles are left alone. If the debug ID can't be added, the build goes on without one and prints a warning; it never fails the build.
+
+Upload the **Hermes-composed** map, after copying the debug ID into it (React Native's map composition drops it):
+
+```bash
+# Android release build
+node node_modules/@base-14/scout-react/metro/copy-debug-id.cjs \
+  android/app/build/intermediates/sourcemaps/react/release/index.android.bundle.packager.map \
+  android/app/build/generated/sourcemaps/react/release/index.android.bundle.map
+scout artifacts upload android/app/build/generated/sourcemaps/react/release/index.android.bundle.map \
+  --platform android --app <package> --version <versionName> --build <versionCode>
+```
+
+For an OTA update, upload that update's composed map the same way with `--ota`. Without the debug ID (or on an older SDK), errors from the store build still match by app version and build, and frames from OTA updates are shown unresolved.
+
 ---
 
 ## What's captured
