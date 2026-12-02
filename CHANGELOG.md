@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **React Native: report which over-the-air (OTA) JS update is running, so its
+  errors are symbolicated against that update's source map.** New config
+  `otaId` and `Scout.setOtaId(id)` (for libraries that answer asynchronously;
+  `null` clears it, and a call before `initialize()` is held). The ID goes on
+  every span as `scout.ota.id`; upload the update's map with
+  `scout artifacts upload --debug-id <the same ID>`. Blank values and the
+  all-zero UUID count as no update. Crash reports read at the next launch carry
+  no OTA ID, since that launch may have run another update. Apps that don't set
+  it are unchanged.
+
 ## [0.1.26] - 2026-11-27
 
 ### Fixed

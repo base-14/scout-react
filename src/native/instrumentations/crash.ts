@@ -49,6 +49,8 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
         // reports.
         const common = scout.commonAttributes();
         common[ATTR.SESSION_ID] = prev.sessionId;
+        // The dead launch may have run another OTA update than this one.
+        delete common[ATTR.SCOUT_OTA_ID];
         common[ATTR.SESSION_START_TIME] = prev.startedAt;
         scout.emitSpan(
           SPAN.APP_UNCLEAN_EXIT,

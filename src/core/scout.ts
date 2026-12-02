@@ -29,6 +29,7 @@ import type { PlatformAdapter } from './platform';
 import type { Attributes, AttributeValue, SeverityText } from './types';
 import { SCOPE_NAME, SCOPE_VERSION } from './scope';
 import { uuidv4 } from './uuid';
+import { normalizeOtaId } from './ota-id';
 import type { Release, ReleaseTracers } from './release-tracers';
 import { DisabledPeriods, crashHappenedWhileDisabled } from './disabled-periods';
 /**
@@ -153,6 +154,7 @@ export class Scout {
   private _connectionType = 'unknown';
   private _rootSpan: Span | null = null;
   private _runtimeAttrs: Attributes = {};
+  private _otaId: string | undefined;
   /** Set once `setUserSampling` runs, so bootstrap hydration never overwrites a newer value. */
   private _userSamplingSetAtRuntime = false;
   /** The runtime kill switch. Read synchronously by every emit path. */
@@ -174,6 +176,7 @@ export class Scout {
   private _releaseTracers: ReleaseTracers | null = null;
   constructor(config: ScoutConfig, platform: PlatformAdapter) {
     this._config = resolveConfig(config);
+    this._otaId = this._config.otaId;
     this._serviceVersionIsExplicit = config.serviceVersion !== undefined;
     this.platform = platform;
     this.tracer = trace.getTracer(SCOPE_NAME, SCOPE_VERSION);
@@ -532,6 +535,10 @@ export class Scout {
     }
     const anon = this._anonymousId;
     if (anon) attrs[ATTR.USER_ANONYMOUS_ID] = anon;
+    // Only setOtaId / config.otaId set it: a runtime or session attribute of
+    // the same name must not fake (or erase) the update errors are matched to.
+    delete attrs[ATTR.SCOUT_OTA_ID];
+    if (this._otaId) attrs[ATTR.SCOUT_OTA_ID] = this._otaId;
     return attrs;
   }
   /**
@@ -601,6 +608,17 @@ export class Scout {
   }
   timeSinceAppStartMs(): number {
     return Date.now() - this._appStartedAt;
+  }
+  /**
+   * Sets (or, with null / undefined / '', clears) the ID of the over-the-air
+   * JS update the app is running. Applies to spans emitted from now on.
+   */
+  setOtaId(id: string | null | undefined): void {
+    this._otaId = normalizeOtaId(id);
+  }
+  /** The OTA update ID being reported, if any. */
+  get otaId(): string | undefined {
+    return this._otaId;
   }
   setRuntimeAttribute(key: string, value: AttributeValue | null | undefined): void {
     if (value == null) {

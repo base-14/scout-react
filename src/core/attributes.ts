@@ -17,6 +17,17 @@ export const ATTR = {
   APP_BUNDLE_ID: 'app.bundle_id',
   APP_VERSION: 'app.version',
   APP_BUILD: 'app.build',
+  /**
+   * ID of the over-the-air JS update the app is running (see core/ota-id.ts).
+   *
+   * Named under `scout.`, not `app.`, on purpose: OpenTelemetry owns the
+   * `app.*` namespace and recommends custom attributes stay out of
+   * convention namespaces, so a later `app.ota.*` convention can't clash
+   * with ours (https://opentelemetry.io/docs/specs/semconv/general/naming/).
+   * The older `app.version` / `app.build` / `app.bundle_id` predate that rule
+   * and stay as they are: renaming them would break every consumer.
+   */
+  SCOUT_OTA_ID: 'scout.ota.id',
   ENVIRONMENT: 'environment',
   NETWORK_CONNECTION_TYPE: 'network.connection.type',
   NETWORK_CONNECTION_EFFECTIVE_TYPE: 'network.connection.effective_type',

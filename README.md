@@ -133,6 +133,30 @@ export default function App() {
 
 On Android USB devices, the OTLP endpoint runs on your dev machine — point it at `http://localhost:<port>` and run `adb reverse tcp:<port> tcp:<port>` so the phone forwards through USB. iOS simulator shares the host network so `localhost` works directly.
 
+
+### JS errors from over-the-air (OTA) updates
+
+JS errors are symbolicated against the source map you upload for the build: `scout artifacts upload <map> --platform <android|ios> --app <id> --version <version> --build <build>`, with the **Hermes-composed** map (Android: `android/app/build/generated/sourcemaps/react/release/index.android.bundle.map`).
+
+If you ship JS updates over the air (HotUpdater, Expo EAS Update, a CodePush server, your own), the same app version and build can run different JS, so tell Scout which update is running. Pass its ID as `otaId` (or later with `Scout.setOtaId`) and upload that update's map with the same ID:
+
+```ts
+// HotUpdater — the running bundle's ID (not HotUpdater.getBundleId(), which can name a staged release)
+Scout.initialize({ ..., otaId: HotUpdater.getManifest()?.bundleId });
+
+// Expo EAS Update — updateId is set on store launches too, so skip those
+Scout.initialize({ ..., otaId: Updates.isEmbeddedLaunch ? undefined : Updates.updateId });
+
+// A library that answers asynchronously (e.g. a CodePush server)
+codePush.getUpdateMetadata().then((u) => Scout.setOtaId(u?.packageHash));
+```
+
+```bash
+scout artifacts upload <the update's composed .map> --platform ios --app <id> --debug-id <the same ID>
+```
+
+The ID is sent as `scout.ota.id` on every span. Leave it unset when the app runs the JS shipped in the store build (and in apps without OTA updates): those errors keep matching by version and build. Errors from the store bundle always match by version and build, even if an ID is passed by mistake; errors from an update without an ID, or without a map for its ID, are shown unresolved, never against another map. Crash reports read at the next launch carry no OTA ID, since that launch may have run another update.
+
 ---
 
 ## What's captured
@@ -372,6 +396,7 @@ await Scout.initialize({
   // Identity / pipeline
   serviceVersion: '1.0.0',
   environment: 'production',
+  otaId: undefined,                          // RN: running OTA update's ID — see "JS errors from over-the-air (OTA) updates"
   secure: true,                              // https when scheme omitted
   headers: { Authorization: 'Bearer ...' },  // sent on every OTLP export
 
