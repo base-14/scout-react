@@ -24,6 +24,7 @@ import type { BreadcrumbManager } from '../core/breadcrumb-manager';
 import { wrapWithRetry } from '../core/retry-exporter';
 import { createReleaseTracers } from '../core/release-tracers';
 import { HeldOtaId } from '../core/ota-id';
+import { createGlobalErrorHandler } from './fatal-handler';
 import { buildOfflineWiring } from '../core/offline-wiring';
 import {
   EnabledGate,
@@ -109,21 +110,24 @@ export const Scout = {
     let installedEarlyHandler = false;
     const wantsErrorTracking = config.enableErrorTracking !== false;
     if (ErrorUtils?.setGlobalHandler && wantsErrorTracking) {
-      ErrorUtils.setGlobalHandler((error: unknown, isFatal?: boolean) => {
-        if (isSuppressingSdkErrors()) {
-          if (originalHandler) originalHandler(error, isFatal);
-          return;
-        }
-        try {
-          if (_instance) {
+      ErrorUtils.setGlobalHandler(
+        createGlobalErrorHandler({
+          suppress: isSuppressingSdkErrors,
+          report: (error, isFatal) => {
+            if (!_instance) {
+              earlyBuffer.push({ error, isFatal });
+              return false;
+            }
             if (isFatal) _instance.reportUncaught(error);
             else _instance.reportError(error, { handled: false });
-          } else {
-            earlyBuffer.push({ error, isFatal: !!isFatal });
-          }
-        } catch {}
-        if (originalHandler) originalHandler(error, isFatal);
-      });
+            return true;
+          },
+          // A fatal error is handed on only after this (or the timeout), so the
+          // error span leaves the device before React Native ends the app.
+          flush: () => Scout.flush(),
+          original: originalHandler,
+        }),
+      );
       installedEarlyHandler = true;
     }
     const resolved = resolveConfig(config);

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **React Native: fatal JS errors now reach Scout.** React Native ends the app
+  right after a fatal error, so the `error` span (the only report with the
+  Hermes stack and `scout.ota.id`) and every span still queued for export were
+  lost; only a native crash report without JS frames arrived. A fatal error is
+  now reported and the queue flushed before React Native's own handler runs,
+  waiting at most 2 seconds, so an offline or slow network delays the crash by
+  no more than that. Non-fatal errors are handed on at once, as before.
+
 ### Added
 
 - **React Native: report which over-the-air (OTA) JS update is running, so its
