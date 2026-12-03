@@ -123,4 +123,21 @@ describe('an unclean exit from an earlier launch', () => {
     const marker = JSON.parse((await platform.getItem(MARKER)) ?? '{}');
     expect(marker.otaId).toBe(RUNNING_UPDATE);
   });
+
+  // An async OTA library calls setOtaId after the detector wrote its first
+  // marker: a launch that dies before the next heartbeat must still say which
+  // update it ran.
+  it('rewrites the marker as soon as the OTA ID changes', async () => {
+    makeRecorder();
+    const platform = memoryPlatform();
+    const s = await makeScout(platform);
+    const dispose = await installNativeCrashDetector(s);
+    s.setOtaId('set-later');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(JSON.parse((await platform.getItem(MARKER)) ?? '{}').otaId).toBe('set-later');
+    dispose();
+    s.setOtaId('after-dispose');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(JSON.parse((await platform.getItem(MARKER)) ?? '{}').otaId).toBe('set-later');
+  });
 });

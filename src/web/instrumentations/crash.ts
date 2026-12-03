@@ -131,6 +131,9 @@ export function installCrashDetector(scout: Scout): () => void {
   // A page can be created hidden (a WebView pre-warmed by its host); it is
   // armed when it first becomes visible.
   writeMarker(isVisible());
+  // An OTA ID set after this point is saved right away, not at the next tick.
+  // Hidden pages stay unarmed, as everywhere else.
+  const offOtaId = scout.onOtaIdChange(() => writeMarker(isVisible()));
   const onPageHide = () => writeMarker(false);
   const onBeforeUnload = () => writeMarker(false);
   // Page Lifecycle `freeze`: the browser is about to suspend the page and may
@@ -163,6 +166,7 @@ export function installCrashDetector(scout: Scout): () => void {
   // Disposed on a clean stop (shutdown, or RUM being disabled): disarm the
   // marker, so a later death is not reported as this session's unclean exit.
   return () => {
+    offOtaId();
     clearInterval(screenInterval);
     writeMarker(false);
     window.removeEventListener('pagehide', onPageHide);

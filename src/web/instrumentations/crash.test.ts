@@ -95,6 +95,13 @@ describe('app_unclean_exit from the session marker', () => {
     expect(JSON.parse(storage.getItem(MARKER_KEY)!).otaId).toBe('running-update');
   });
 
+  it('rewrites the marker as soon as the OTA ID changes', async () => {
+    const s = await makeScout();
+    disposers.push(installCrashDetector(s));
+    s.setOtaId('set-later');
+    expect(JSON.parse(storage.getItem(MARKER_KEY)!).otaId).toBe('set-later');
+  });
+
   it('carries no OTA ID when the dead page load recorded none', async () => {
     seedCrashedSession({});
     const s = await makeScout({ otaId: 'running-update' });

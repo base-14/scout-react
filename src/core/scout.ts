@@ -156,6 +156,7 @@ export class Scout {
   private _runtimeAttrs: Attributes = {};
   private _otaId: string | undefined;
   private _otaIdShadowLogged = false;
+  private _otaIdListeners = new Set<(id: string | undefined) => void>();
   /** Set once `setUserSampling` runs, so bootstrap hydration never overwrites a newer value. */
   private _userSamplingSetAtRuntime = false;
   /** The runtime kill switch. Read synchronously by every emit path. */
@@ -623,7 +624,25 @@ export class Scout {
    * JS update the app is running. Applies to spans emitted from now on.
    */
   setOtaId(id: string | null | undefined): void {
-    this._otaId = normalizeOtaId(id);
+    const next = normalizeOtaId(id);
+    if (next === this._otaId) return;
+    this._otaId = next;
+    for (const listener of this._otaIdListeners) {
+      try {
+        listener(next);
+      } catch {}
+    }
+  }
+  /**
+   * Calls `listener` whenever the OTA ID changes (the crash detectors rewrite
+   * their marker, so a launch that dies right after still says which update it
+   * ran). Returns the unsubscribe.
+   */
+  onOtaIdChange(listener: (id: string | undefined) => void): () => void {
+    this._otaIdListeners.add(listener);
+    return () => {
+      this._otaIdListeners.delete(listener);
+    };
   }
   /** The OTA update ID being reported, if any. */
   get otaId(): string | undefined {

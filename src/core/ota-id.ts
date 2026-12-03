@@ -31,13 +31,24 @@ export function normalizeOtaId(value: unknown): string | undefined {
 }
 
 /**
- * What a `setOtaId` call held from before `initialize()` sets once the core
- * exists: a held ID wins over `config.otaId`, but a held "no update" doesn't
- * erase it. An async OTA library can answer before `initialize()` runs, and a
- * clear there is far more likely an early answer than a deliberate override.
+ * A `setOtaId` call made before `initialize()` built the core, applied to it
+ * once it exists: a held ID wins over `config.otaId`, but a held "no update"
+ * doesn't erase it. An async OTA library can answer before `initialize()` runs,
+ * and a clear there is far more likely an early answer than a deliberate
+ * override.
  */
-export function heldOtaIdToApply(
-  held: { value: unknown } | undefined,
-): string | undefined {
-  return held ? normalizeOtaId(held.value) : undefined;
+export class HeldOtaId {
+  private held: { value: unknown } | undefined;
+  hold(value: unknown): void {
+    this.held = { value };
+  }
+  /** Applies a held ID to `core`, then forgets it. */
+  applyTo(core: { setOtaId(id: string | undefined): void }): void {
+    const id = this.held ? normalizeOtaId(this.held.value) : undefined;
+    this.held = undefined;
+    if (id) core.setOtaId(id);
+  }
+  clear(): void {
+    this.held = undefined;
+  }
 }

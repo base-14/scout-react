@@ -110,6 +110,11 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
   // or a background kill would be re-armed as an unclean exit.
   let foreground = AppState ? AppState.currentState !== 'background' : true;
   await writeMarker(foreground);
+  // An OTA ID set after this point (an async OTA library) is saved right
+  // away, not at the next heartbeat.
+  const offOtaId = scout.onOtaIdChange(() => {
+    void writeMarker(foreground);
+  });
   // Refresh while foregrounded so a crash timestamp is close to the real
   // death time rather than to whenever the app last changed state.
   const heartbeat = setInterval(() => {
@@ -119,6 +124,7 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
   // marker, so a later death is not reported as this session's unclean exit.
   if (!AppState)
     return () => {
+      offOtaId();
       clearInterval(heartbeat);
       void writeMarker(false);
     };
@@ -128,6 +134,7 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
   };
   const sub = AppState.addEventListener('change', onChange);
   return () => {
+    offOtaId();
     clearInterval(heartbeat);
     void writeMarker(false);
     try {

@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `scout artifacts upload --debug-id <the same ID>`. Blank values and the
   all-zero UUID count as no update. A held "no update" from before
   `initialize()` doesn't erase `config.otaId`. An `app_unclean_exit` carries the
-  OTA ID of the launch that died (kept in the session marker); native crash
+  OTA ID of the launch that died (kept in the session marker, saved as soon as
+  the ID is set); native crash
   reports read at the next launch carry none. Apps that don't set it are
   unchanged.
 

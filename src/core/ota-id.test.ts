@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { Scout } from './scout';
 import { ATTR } from './attributes';
 import { SPAN } from './spans';
-import { heldOtaIdToApply, normalizeOtaId, OTA_ID_MAX_LENGTH } from './ota-id';
+import { HeldOtaId, normalizeOtaId, OTA_ID_MAX_LENGTH } from './ota-id';
 import { makeRecorder, memoryPlatform, type Recorder } from '../test/recorder';
 
 const UPDATE = '0193a5c2-7e41-7b3c-9d10-4f2a8e6b1c55';
@@ -126,18 +126,62 @@ describe('Scout OTA ID', () => {
   });
 });
 
-// Scout.setOtaId before initialize() is held. An async OTA library may answer
-// "no update" before initialize() runs: that must not erase config.otaId.
-describe('heldOtaIdToApply', () => {
-  it('applies a held ID', () => {
-    expect(heldOtaIdToApply({ value: ` ${UPDATE} ` })).toBe(UPDATE);
+// Scout.setOtaId before initialize() is held (src/native/index.ts holds it in a
+// HeldOtaId and applies it to the core initialize() builds). An async OTA
+// library may answer "no update" before initialize() runs: that must not
+// erase config.otaId.
+describe('a setOtaId held from before initialize()', () => {
+  it('an ID wins over config.otaId', async () => {
+    const held = new HeldOtaId();
+    held.hold(` ${UPDATE} `);
+    const s = await makeScout({ otaId: 'from-config' });
+    held.applyTo(s);
+    expect(s.otaId).toBe(UPDATE);
   });
 
-  it('applies nothing for a held clear, so config.otaId stays', () => {
+  it('a clear leaves config.otaId in place', async () => {
     for (const value of [undefined, null, '', '00000000-0000-0000-0000-000000000000']) {
-      expect(heldOtaIdToApply({ value })).toBeUndefined();
+      const held = new HeldOtaId();
+      held.hold(value);
+      const s = await makeScout({ otaId: 'from-config' });
+      held.applyTo(s);
+      expect(s.otaId).toBe('from-config');
     }
-    expect(heldOtaIdToApply(undefined)).toBeUndefined();
+  });
+
+  it('nothing held changes nothing, and a held value applies once', async () => {
+    const held = new HeldOtaId();
+    const s = await makeScout({ otaId: 'from-config' });
+    held.applyTo(s);
+    expect(s.otaId).toBe('from-config');
+    held.hold(UPDATE);
+    held.applyTo(s);
+    s.setOtaId('later');
+    held.applyTo(s);
+    expect(s.otaId).toBe('later');
+  });
+});
+
+describe('OTA ID listeners', () => {
+  it('hear each change, and stop after unsubscribing', async () => {
+    const s = await makeScout();
+    const heard: Array<string | undefined> = [];
+    const off = s.onOtaIdChange((id) => heard.push(id));
+    s.setOtaId(UPDATE);
+    s.setOtaId(` ${UPDATE} `); // same ID: no change
+    s.setOtaId(null);
+    off();
+    s.setOtaId('after');
+    expect(heard).toEqual([UPDATE, undefined]);
+  });
+
+  it('a throwing listener does not break setOtaId', async () => {
+    const s = await makeScout();
+    s.onOtaIdChange(() => {
+      throw new Error('boom');
+    });
+    expect(() => s.setOtaId(UPDATE)).not.toThrow();
+    expect(s.otaId).toBe(UPDATE);
   });
 });
 
