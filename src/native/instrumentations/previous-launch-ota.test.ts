@@ -140,4 +140,34 @@ describe('an unclean exit from an earlier launch', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(JSON.parse((await platform.getItem(MARKER)) ?? '{}').otaId).toBe('set-later');
   });
+
+  // Writes must land in the order they were made, whatever the storage does:
+  // an armed write finishing after dispose's disarming one would report an
+  // unclean exit that never happened.
+  it("a late OTA ID save can't re-arm the marker after dispose", async () => {
+    makeRecorder();
+    const base = memoryPlatform();
+    let calls = 0;
+    const platform = {
+      ...base,
+      // Each write takes less time than the one before it, so unordered writes
+      // would finish in reverse.
+      async setItem(k: string, v: string) {
+        if (k === MARKER) {
+          const delay = Math.max(0, 30 - 10 * calls++);
+          await new Promise((r) => setTimeout(r, delay));
+        }
+        await base.setItem(k, v);
+      },
+    };
+    const s = await makeScout(platform as never);
+    const dispose = await installNativeCrashDetector(s);
+    s.setOtaId('set-just-before-dispose');
+    dispose();
+    s.setOtaId('after-dispose');
+    await new Promise((r) => setTimeout(r, 100));
+    const marker = JSON.parse((await base.getItem(MARKER)) ?? '{}');
+    expect(marker.active).toBe(false);
+    expect(marker.otaId).toBe('set-just-before-dispose');
+  });
 });

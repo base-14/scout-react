@@ -87,22 +87,37 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
       }
     }
   } catch {}
-  const writeMarker = async (active: boolean) => {
-    try {
-      await platform.setItem(
-        MARKER_KEY,
-        JSON.stringify({
-          sessionId: scout.sessionId ?? 'unknown',
-          startedAt: scout.sessionManager.startedAtIso ?? new Date().toISOString(),
-          lastScreen: lastScreenFromBreadcrumbs(scout.breadcrumbsManager.list()),
-          active,
-          lastActiveAt: new Date().toISOString(),
-          sampled: scout.sessionManager.isSampled,
-          reportedSessionId,
-          otaId: scout.otaId,
-        } satisfies Marker),
-      );
-    } catch {}
+  // The marker as of now: built when a write is requested, not when it runs.
+  const markerJson = (active: boolean) =>
+    JSON.stringify({
+      sessionId: scout.sessionId ?? 'unknown',
+      startedAt: scout.sessionManager.startedAtIso ?? new Date().toISOString(),
+      lastScreen: lastScreenFromBreadcrumbs(scout.breadcrumbsManager.list()),
+      active,
+      lastActiveAt: new Date().toISOString(),
+      sampled: scout.sessionManager.isSampled,
+      reportedSessionId,
+      otaId: scout.otaId,
+    } satisfies Marker);
+  // Writes are queued so they land in the order they were made: storage gives
+  // no ordering guarantee, and an armed write (heartbeat, OTA ID change)
+  // finishing after dispose's disarming one would report an unclean exit that
+  // never happened. After dispose only the disarming write is made.
+  let writes: Promise<void> = Promise.resolve();
+  let stopped = false;
+  const writeMarker = (active: boolean, final = false): Promise<void> => {
+    if (stopped && !final) return writes;
+    const json = markerJson(active);
+    writes = writes.then(async () => {
+      try {
+        await platform.setItem(MARKER_KEY, json);
+      } catch {}
+    });
+    return writes;
+  };
+  const stop = () => {
+    stopped = true;
+    void writeMarker(false, true);
   };
   const AppState = RN?.AppState;
   // Android keeps JS timers running for a while after the app is backgrounded,
@@ -126,7 +141,7 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
     return () => {
       offOtaId();
       clearInterval(heartbeat);
-      void writeMarker(false);
+      stop();
     };
   const onChange = (state: string) => {
     foreground = state === 'active';
@@ -136,7 +151,7 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
   return () => {
     offOtaId();
     clearInterval(heartbeat);
-    void writeMarker(false);
+    stop();
     try {
       if (typeof sub?.remove === 'function') sub.remove();
       else AppState.removeEventListener?.('change', onChange);
