@@ -2,6 +2,7 @@ import { ATTR } from '../../core/attributes';
 import { SPAN } from '../../core/spans';
 import type { Scout } from '../../core/scout';
 import { withSuppression } from '../soft-load';
+import { normalizeOtaId } from '../../core/ota-id';
 const MARKER_KEY = 'scout.session-marker';
 /**
  * How often the marker is refreshed while the app is foregrounded. The crash
@@ -28,6 +29,11 @@ interface Marker {
    * session being reported once per relaunch.
    */
   reportedSessionId?: string;
+  /**
+   * The OTA update this launch ran (`scout.ota.id`), so its unclean exit is
+   * reported against it rather than whatever runs next. Absent before 0.1.27.
+   */
+  otaId?: string;
 }
 let RN: any = null;
 try {
@@ -49,6 +55,11 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
         // reports.
         const common = scout.commonAttributes();
         common[ATTR.SESSION_ID] = prev.sessionId;
+        // The dead launch may have run another OTA update than this one: the
+        // marker it wrote says which (none recorded means none).
+        delete common[ATTR.SCOUT_OTA_ID];
+        const deadOtaId = normalizeOtaId(prev.otaId);
+        if (deadOtaId) common[ATTR.SCOUT_OTA_ID] = deadOtaId;
         common[ATTR.SESSION_START_TIME] = prev.startedAt;
         scout.emitSpan(
           SPAN.APP_UNCLEAN_EXIT,
@@ -76,21 +87,37 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
       }
     }
   } catch {}
-  const writeMarker = async (active: boolean) => {
-    try {
-      await platform.setItem(
-        MARKER_KEY,
-        JSON.stringify({
-          sessionId: scout.sessionId ?? 'unknown',
-          startedAt: scout.sessionManager.startedAtIso ?? new Date().toISOString(),
-          lastScreen: lastScreenFromBreadcrumbs(scout.breadcrumbsManager.list()),
-          active,
-          lastActiveAt: new Date().toISOString(),
-          sampled: scout.sessionManager.isSampled,
-          reportedSessionId,
-        } satisfies Marker),
-      );
-    } catch {}
+  // The marker as of now: built when a write is requested, not when it runs.
+  const markerJson = (active: boolean) =>
+    JSON.stringify({
+      sessionId: scout.sessionId ?? 'unknown',
+      startedAt: scout.sessionManager.startedAtIso ?? new Date().toISOString(),
+      lastScreen: lastScreenFromBreadcrumbs(scout.breadcrumbsManager.list()),
+      active,
+      lastActiveAt: new Date().toISOString(),
+      sampled: scout.sessionManager.isSampled,
+      reportedSessionId,
+      otaId: scout.otaId,
+    } satisfies Marker);
+  // Writes are queued so they land in the order they were made: storage gives
+  // no ordering guarantee, and an armed write (heartbeat, OTA ID change)
+  // finishing after dispose's disarming one would report an unclean exit that
+  // never happened. After dispose only the disarming write is made.
+  let writes: Promise<void> = Promise.resolve();
+  let stopped = false;
+  const writeMarker = (active: boolean, final = false): Promise<void> => {
+    if (stopped && !final) return writes;
+    const json = markerJson(active);
+    writes = writes.then(async () => {
+      try {
+        await platform.setItem(MARKER_KEY, json);
+      } catch {}
+    });
+    return writes;
+  };
+  const stop = () => {
+    stopped = true;
+    void writeMarker(false, true);
   };
   const AppState = RN?.AppState;
   // Android keeps JS timers running for a while after the app is backgrounded,
@@ -98,6 +125,11 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
   // or a background kill would be re-armed as an unclean exit.
   let foreground = AppState ? AppState.currentState !== 'background' : true;
   await writeMarker(foreground);
+  // An OTA ID set after this point (an async OTA library) is saved right
+  // away, not at the next heartbeat.
+  const offOtaId = scout.onOtaIdChange(() => {
+    void writeMarker(foreground);
+  });
   // Refresh while foregrounded so a crash timestamp is close to the real
   // death time rather than to whenever the app last changed state.
   const heartbeat = setInterval(() => {
@@ -107,8 +139,9 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
   // marker, so a later death is not reported as this session's unclean exit.
   if (!AppState)
     return () => {
+      offOtaId();
       clearInterval(heartbeat);
-      void writeMarker(false);
+      stop();
     };
   const onChange = (state: string) => {
     foreground = state === 'active';
@@ -116,8 +149,9 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
   };
   const sub = AppState.addEventListener('change', onChange);
   return () => {
+    offOtaId();
     clearInterval(heartbeat);
-    void writeMarker(false);
+    stop();
     try {
       if (typeof sub?.remove === 'function') sub.remove();
       else AppState.removeEventListener?.('change', onChange);

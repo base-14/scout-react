@@ -9,7 +9,9 @@ import { makeRecorder, memoryPlatform, type Recorder } from '../../test/recorder
 const LEGACY_MARKER_KEY = 'scout.session-marker';
 const MARKER_KEY = `${LEGACY_MARKER_KEY}:test-svc:`;
 
-async function makeScout(identity: { serviceName?: string; environment?: string } = {}) {
+async function makeScout(
+  identity: { serviceName?: string; environment?: string; otaId?: string } = {},
+) {
   const s = new Scout(
     {
       serviceName: 'test-svc',
@@ -80,6 +82,33 @@ describe('app_unclean_exit from the session marker', () => {
     expect(span!.attributes[ATTR.SESSION_ID]).not.toBe(s.sessionId);
     expect(span!.attributes[ATTR.SESSION_START_TIME]).toBe('2026-01-01T00:00:00.000Z');
     expect(span!.attributes[ATTR.CRASH_PREVIOUS_SESSION_ID]).toBe('dead-session');
+  });
+
+  // A page load that died may have run another release than this one: report
+  // the OTA ID its marker recorded, never the running one.
+  it("carries the dead page load's OTA ID, not the running one", async () => {
+    seedCrashedSession({ otaId: 'dead-update' });
+    const s = await makeScout({ otaId: 'running-update' });
+    disposers.push(installCrashDetector(s));
+    const span = recorder.spans().find((sp) => sp.name === SPAN.APP_UNCLEAN_EXIT);
+    expect(span!.attributes[ATTR.SCOUT_OTA_ID]).toBe('dead-update');
+    expect(JSON.parse(storage.getItem(MARKER_KEY)!).otaId).toBe('running-update');
+  });
+
+  it('rewrites the marker as soon as the OTA ID changes', async () => {
+    const s = await makeScout();
+    disposers.push(installCrashDetector(s));
+    s.setOtaId('set-later');
+    expect(JSON.parse(storage.getItem(MARKER_KEY)!).otaId).toBe('set-later');
+  });
+
+  it('carries no OTA ID when the dead page load recorded none', async () => {
+    seedCrashedSession({});
+    const s = await makeScout({ otaId: 'running-update' });
+    disposers.push(installCrashDetector(s));
+    const span = recorder.spans().find((sp) => sp.name === SPAN.APP_UNCLEAN_EXIT);
+    expect(span).toBeDefined();
+    expect(span!.attributes[ATTR.SCOUT_OTA_ID]).toBeUndefined();
   });
 
   it('reports the last-known-alive time, not the detection time', async () => {

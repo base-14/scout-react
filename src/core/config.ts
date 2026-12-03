@@ -1,4 +1,5 @@
 import type { Attributes, BeforeSendCallback } from './types';
+import { normalizeOtaId } from './ota-id';
 export interface CustomTargetInfo {
   elementName: string;
   searchForBetter?: boolean;
@@ -25,6 +26,16 @@ export interface ScoutConfig {
   environment?: string;
   applicationId?: string;
   buildId?: string;
+  /**
+   * React Native: ID of the over-the-air (OTA) JS update the app is running,
+   * e.g. `HotUpdater.getManifest()?.bundleId`, or Expo's
+   * `Updates.isEmbeddedLaunch ? undefined : Updates.updateId`. Leave it unset
+   * when the app runs the JS bundle shipped in the store build. Sent as
+   * `scout.ota.id`, so JS errors from the update match the source map uploaded
+   * with `scout artifacts upload --debug-id <the same ID>`. Can be set later
+   * with `Scout.setOtaId`.
+   */
+  otaId?: string;
   secure?: boolean;
   headers?: Record<string, string>;
   resourceAttributes?: Attributes;
@@ -173,6 +184,7 @@ export interface ResolvedConfig extends Required<
     | 'customTargetResolver'
     | 'applicationId'
     | 'buildId'
+    | 'otaId'
     | 'exportRetry'
     | 'offlineBuffer'
   >
@@ -186,6 +198,7 @@ export interface ResolvedConfig extends Required<
   customTargetResolver?: CustomTargetResolver;
   applicationId?: string;
   buildId?: string;
+  otaId?: string;
   exportRetry: ResolvedRetry;
   offlineBuffer: ResolvedOfflineBuffer;
 }
@@ -216,6 +229,7 @@ export function resolveConfig(config: ScoutConfig): ResolvedConfig {
     environment: config.environment,
     applicationId: config.applicationId,
     buildId: config.buildId,
+    otaId: normalizeOtaId(config.otaId),
     secure: config.secure ?? true,
     headers: config.headers,
     resourceAttributes: config.resourceAttributes,

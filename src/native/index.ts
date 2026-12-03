@@ -23,6 +23,7 @@ import {
 import type { BreadcrumbManager } from '../core/breadcrumb-manager';
 import { wrapWithRetry } from '../core/retry-exporter';
 import { createReleaseTracers } from '../core/release-tracers';
+import { HeldOtaId } from '../core/ota-id';
 import { buildOfflineWiring } from '../core/offline-wiring';
 import {
   EnabledGate,
@@ -78,6 +79,8 @@ let _bootingCore: ScoutCore | null = null;
 let _pendingUserSampling: { value: boolean | null } | undefined;
 /** A `setEnabled` call made before `init()` constructed the core; it wins over `config.enabled`. */
 let _pendingEnabled: { value: boolean } | undefined;
+/** A `setOtaId` call made before `init()` constructed the core; an ID wins over `config.otaId`, a clear doesn't erase it. */
+const _heldOtaId = new HeldOtaId();
 const _disposers: Array<() => void> = [];
 const _pendingNavigationRefs: any[] = [];
 interface BufferedError {
@@ -259,6 +262,7 @@ export const Scout = {
       core.setEnabled(_pendingEnabled.value);
       _pendingEnabled = undefined;
     }
+    _heldOtaId.applyTo(core);
     gate.bind(core);
     gate.setExporting(core.enabled);
     const nativeStartMs = await readNativeProcessStartMs();
@@ -560,6 +564,22 @@ export const Scout = {
     if (target) return target.enabled;
     return _pendingEnabled?.value ?? true;
   },
+  /**
+   * Sets the ID of the over-the-air (OTA) JS update the app is running, for an
+   * OTA library that answers asynchronously; `null` / `undefined` clears it.
+   * Same value as `config.otaId`, see there. Applies to spans emitted from
+   * then on. A call made before `initialize()` is held and wins over
+   * `config.otaId`.
+   */
+  setOtaId(id: string | null | undefined): void {
+    const target = _instance ?? _bootingCore;
+    if (_instance) emitScoutUsageOnce(_instance, 'setOtaId');
+    if (target) {
+      target.setOtaId(id);
+    } else {
+      _heldOtaId.hold(id);
+    }
+  },
   setSessionAttributes(attrs: Attributes): void {
     _instance?.setSessionAttributes(attrs);
   },
@@ -638,6 +658,7 @@ export const Scout = {
     _instance = null;
     _pendingUserSampling = undefined;
     _pendingEnabled = undefined;
+    _heldOtaId.clear();
   },
 };
 export default Scout;
