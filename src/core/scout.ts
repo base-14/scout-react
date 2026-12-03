@@ -155,6 +155,7 @@ export class Scout {
   private _rootSpan: Span | null = null;
   private _runtimeAttrs: Attributes = {};
   private _otaId: string | undefined;
+  private _otaIdShadowLogged = false;
   /** Set once `setUserSampling` runs, so bootstrap hydration never overwrites a newer value. */
   private _userSamplingSetAtRuntime = false;
   /** The runtime kill switch. Read synchronously by every emit path. */
@@ -537,7 +538,15 @@ export class Scout {
     if (anon) attrs[ATTR.USER_ANONYMOUS_ID] = anon;
     // Only setOtaId / config.otaId set it: a runtime or session attribute of
     // the same name must not fake (or erase) the update errors are matched to.
-    delete attrs[ATTR.SCOUT_OTA_ID];
+    if (attrs[ATTR.SCOUT_OTA_ID] !== undefined) {
+      delete attrs[ATTR.SCOUT_OTA_ID];
+      if (!this._otaIdShadowLogged) {
+        this._otaIdShadowLogged = true;
+        this.debug(
+          `ignoring a runtime/session ${ATTR.SCOUT_OTA_ID}: set it with setOtaId or config.otaId`,
+        );
+      }
+    }
     if (this._otaId) attrs[ATTR.SCOUT_OTA_ID] = this._otaId;
     return attrs;
   }

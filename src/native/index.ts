@@ -23,6 +23,7 @@ import {
 import type { BreadcrumbManager } from '../core/breadcrumb-manager';
 import { wrapWithRetry } from '../core/retry-exporter';
 import { createReleaseTracers } from '../core/release-tracers';
+import { heldOtaIdToApply } from '../core/ota-id';
 import { buildOfflineWiring } from '../core/offline-wiring';
 import {
   EnabledGate,
@@ -78,7 +79,7 @@ let _bootingCore: ScoutCore | null = null;
 let _pendingUserSampling: { value: boolean | null } | undefined;
 /** A `setEnabled` call made before `init()` constructed the core; it wins over `config.enabled`. */
 let _pendingEnabled: { value: boolean } | undefined;
-/** A `setOtaId` call made before `init()` constructed the core; it wins over `config.otaId`. */
+/** A `setOtaId` call made before `init()` constructed the core; an ID wins over `config.otaId`, a clear doesn't erase it. */
 let _pendingOtaId: { value: string | null | undefined } | undefined;
 const _disposers: Array<() => void> = [];
 const _pendingNavigationRefs: any[] = [];
@@ -261,10 +262,9 @@ export const Scout = {
       core.setEnabled(_pendingEnabled.value);
       _pendingEnabled = undefined;
     }
-    if (_pendingOtaId) {
-      core.setOtaId(_pendingOtaId.value);
-      _pendingOtaId = undefined;
-    }
+    const heldOtaId = heldOtaIdToApply(_pendingOtaId);
+    if (heldOtaId) core.setOtaId(heldOtaId);
+    _pendingOtaId = undefined;
     gate.bind(core);
     gate.setExporting(core.enabled);
     const nativeStartMs = await readNativeProcessStartMs();

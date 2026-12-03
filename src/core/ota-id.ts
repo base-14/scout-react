@@ -16,7 +16,7 @@
 export const OTA_ID_MAX_LENGTH = 100;
 
 // HotUpdater reports the all-zero UUID in debug builds (no update running).
-const NIL_UUID = /^0{8}-?0{4}-?0{4}-?0{4}-?0{12}$/;
+const NIL_UUID = /^(?:0{8}-0{4}-0{4}-0{4}-0{12}|0{32})$/;
 
 /**
  * The ID to report, or undefined for "no OTA update running". Non-strings,
@@ -28,4 +28,16 @@ export function normalizeOtaId(value: unknown): string | undefined {
   const id = value.trim();
   if (!id || id.length > OTA_ID_MAX_LENGTH || NIL_UUID.test(id)) return undefined;
   return id;
+}
+
+/**
+ * What a `setOtaId` call held from before `initialize()` sets once the core
+ * exists: a held ID wins over `config.otaId`, but a held "no update" doesn't
+ * erase it. An async OTA library can answer before `initialize()` runs, and a
+ * clear there is far more likely an early answer than a deliberate override.
+ */
+export function heldOtaIdToApply(
+  held: { value: unknown } | undefined,
+): string | undefined {
+  return held ? normalizeOtaId(held.value) : undefined;
 }

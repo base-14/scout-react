@@ -2,6 +2,7 @@ import { ATTR } from '../../core/attributes';
 import { SPAN } from '../../core/spans';
 import type { Scout } from '../../core/scout';
 import { withSuppression } from '../soft-load';
+import { normalizeOtaId } from '../../core/ota-id';
 const MARKER_KEY = 'scout.session-marker';
 /**
  * How often the marker is refreshed while the app is foregrounded. The crash
@@ -28,6 +29,11 @@ interface Marker {
    * session being reported once per relaunch.
    */
   reportedSessionId?: string;
+  /**
+   * The OTA update this launch ran (`scout.ota.id`), so its unclean exit is
+   * reported against it rather than whatever runs next. Absent before 0.1.27.
+   */
+  otaId?: string;
 }
 let RN: any = null;
 try {
@@ -49,8 +55,11 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
         // reports.
         const common = scout.commonAttributes();
         common[ATTR.SESSION_ID] = prev.sessionId;
-        // The dead launch may have run another OTA update than this one.
+        // The dead launch may have run another OTA update than this one: the
+        // marker it wrote says which (none recorded means none).
         delete common[ATTR.SCOUT_OTA_ID];
+        const deadOtaId = normalizeOtaId(prev.otaId);
+        if (deadOtaId) common[ATTR.SCOUT_OTA_ID] = deadOtaId;
         common[ATTR.SESSION_START_TIME] = prev.startedAt;
         scout.emitSpan(
           SPAN.APP_UNCLEAN_EXIT,
@@ -90,6 +99,7 @@ export async function installNativeCrashDetector(scout: Scout): Promise<() => vo
           lastActiveAt: new Date().toISOString(),
           sampled: scout.sessionManager.isSampled,
           reportedSessionId,
+          otaId: scout.otaId,
         } satisfies Marker),
       );
     } catch {}

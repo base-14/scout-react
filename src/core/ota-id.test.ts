@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { Scout } from './scout';
 import { ATTR } from './attributes';
 import { SPAN } from './spans';
-import { normalizeOtaId, OTA_ID_MAX_LENGTH } from './ota-id';
+import { heldOtaIdToApply, normalizeOtaId, OTA_ID_MAX_LENGTH } from './ota-id';
 import { makeRecorder, memoryPlatform, type Recorder } from '../test/recorder';
 
 const UPDATE = '0193a5c2-7e41-7b3c-9d10-4f2a8e6b1c55';
@@ -45,6 +45,10 @@ describe('normalizeOtaId', () => {
   it('treats the all-zero UUID as none (what HotUpdater reports in debug builds)', () => {
     expect(normalizeOtaId('00000000-0000-0000-0000-000000000000')).toBeUndefined();
     expect(normalizeOtaId('00000000000000000000000000000000')).toBeUndefined();
+    // Only the two real spellings: anything else is an ID like any other.
+    expect(normalizeOtaId('00000000-00000000-0000-000000000000')).toBe(
+      '00000000-00000000-0000-000000000000',
+    );
   });
 
   it('ignores values that are not strings', () => {
@@ -119,5 +123,38 @@ describe('Scout OTA ID', () => {
     const plain = await makeScout();
     plain.setRuntimeAttribute(ATTR.SCOUT_OTA_ID, 'spoofed');
     expect(plain.commonAttributes()[ATTR.SCOUT_OTA_ID]).toBeUndefined();
+  });
+});
+
+// Scout.setOtaId before initialize() is held. An async OTA library may answer
+// "no update" before initialize() runs: that must not erase config.otaId.
+describe('heldOtaIdToApply', () => {
+  it('applies a held ID', () => {
+    expect(heldOtaIdToApply({ value: ` ${UPDATE} ` })).toBe(UPDATE);
+  });
+
+  it('applies nothing for a held clear, so config.otaId stays', () => {
+    for (const value of [undefined, null, '', '00000000-0000-0000-0000-000000000000']) {
+      expect(heldOtaIdToApply({ value })).toBeUndefined();
+    }
+    expect(heldOtaIdToApply(undefined)).toBeUndefined();
+  });
+});
+
+describe('a runtime or session attribute named scout.ota.id', () => {
+  it('is dropped with one debug message', async () => {
+    const logs: unknown[][] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => logs.push(args);
+    try {
+      const s = await makeScout({ debug: true });
+      s.setRuntimeAttribute(ATTR.SCOUT_OTA_ID, 'spoofed');
+      s.commonAttributes();
+      s.commonAttributes();
+      const hits = logs.filter((l) => l.some((x) => String(x).includes('setOtaId')));
+      expect(hits).toHaveLength(1);
+    } finally {
+      console.log = original;
+    }
   });
 });

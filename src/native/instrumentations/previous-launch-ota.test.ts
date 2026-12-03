@@ -4,6 +4,7 @@ import { ATTR } from '../../core/attributes';
 import { SPAN } from '../../core/spans';
 import { makeRecorder, memoryPlatform, type Recorder } from '../../test/recorder';
 import { installNativeCrashReader } from './native-crash';
+import { installNativeCrashDetector } from './crash';
 
 const RUNNING_UPDATE = '0193a5c2-7e41-7b3c-9d10-4f2a8e6b1c55';
 
@@ -81,27 +82,45 @@ describe('reports from an earlier launch do not carry the running OTA ID', () =>
   });
 });
 
+// The session marker is rewritten by every launch, so the one read at startup
+// describes the launch that died: its OTA ID is known, and reported.
 describe('an unclean exit from an earlier launch', () => {
-  it('does not carry the running OTA ID', async () => {
+  const MARKER = 'scout.session-marker';
+  const DEAD_UPDATE = '0193b1f0-1d2e-7a4b-8c5d-6e7f80910a11';
+  const deadMarker = (extra: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      sessionId: 'dead-session',
+      startedAt: new Date(Date.now() - 60_000).toISOString(),
+      lastScreen: 'home',
+      active: true,
+      sampled: true,
+      ...extra,
+    });
+  async function exitSpanAfter(marker: string) {
     const rec = makeRecorder();
     const platform = memoryPlatform();
-    await platform.setItem(
-      'scout.session-marker',
-      JSON.stringify({
-        sessionId: 'dead-session',
-        startedAt: new Date(Date.now() - 60_000).toISOString(),
-        lastScreen: 'home',
-        active: true,
-        sampled: true,
-      }),
-    );
+    await platform.setItem(MARKER, marker);
     const s = await makeScout(platform);
-    const { installNativeCrashDetector } = await import('./crash');
     const dispose = await installNativeCrashDetector(s);
     dispose();
-    const exit = rec.spans().find((x) => x.name === SPAN.APP_UNCLEAN_EXIT);
-    expect(exit).toBeDefined();
+    return { exit: rec.spans().find((x) => x.name === SPAN.APP_UNCLEAN_EXIT), platform };
+  }
+
+  it("carries the dead launch's OTA ID, not the running one", async () => {
+    const { exit } = await exitSpanAfter(deadMarker({ otaId: DEAD_UPDATE }));
     expect(exit?.attributes[ATTR.SESSION_ID]).toBe('dead-session');
+    expect(exit?.attributes[ATTR.SCOUT_OTA_ID]).toBe(DEAD_UPDATE);
+  });
+
+  it('carries none when the dead launch ran no OTA update (or predates the field)', async () => {
+    const { exit } = await exitSpanAfter(deadMarker());
+    expect(exit).toBeDefined();
     expect(exit?.attributes[ATTR.SCOUT_OTA_ID]).toBeUndefined();
+  });
+
+  it("records this launch's OTA ID in the marker for the next launch", async () => {
+    const { platform } = await exitSpanAfter(deadMarker());
+    const marker = JSON.parse((await platform.getItem(MARKER)) ?? '{}');
+    expect(marker.otaId).toBe(RUNNING_UPDATE);
   });
 });

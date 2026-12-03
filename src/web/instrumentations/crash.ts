@@ -2,6 +2,7 @@ import { ATTR } from '../../core/attributes';
 import { SPAN, BREADCRUMB_TYPE } from '../../core/spans';
 import type { Scout } from '../../core/scout';
 import { getCurrentScreen } from './route';
+import { normalizeOtaId } from '../../core/ota-id';
 /**
  * Pre-0.1.17 key. One origin can serve many tenants (a Grafana host serves
  * every tenant under its own path), so a single unscoped key let one tenant's
@@ -37,6 +38,11 @@ interface Marker {
    * kill → reopen → kill sequence reported the same session once per reopen.
    */
   reportedSessionId?: string;
+  /**
+   * The OTA update this page load ran (`scout.ota.id`), so its unclean exit is
+   * reported against it rather than whatever runs next. Absent before 0.1.27.
+   */
+  otaId?: string;
 }
 /** `document.visibilityState`, treating a document-less runtime as visible. */
 function isVisible(): boolean {
@@ -69,6 +75,11 @@ export function installCrashDetector(scout: Scout): () => void {
         // Otherwise the *new* page's screen rides along next to the dead
         // session's crash.last_screen, describing two different pages.
         common[ATTR.SCREEN_NAME] = prev.lastScreen;
+        // The dead page load may have run another OTA update than this one: the
+        // marker it wrote says which (none recorded means none).
+        delete common[ATTR.SCOUT_OTA_ID];
+        const deadOtaId = normalizeOtaId(prev.otaId);
+        if (deadOtaId) common[ATTR.SCOUT_OTA_ID] = deadOtaId;
         scout.emitSpan(
           SPAN.APP_UNCLEAN_EXIT,
           {
@@ -112,6 +123,7 @@ export function installCrashDetector(scout: Scout): () => void {
         environment,
         sampled: scout.sessionManager.isSampled,
         reportedSessionId,
+        otaId: scout.otaId,
       };
       localStorage.setItem(MARKER_KEY, JSON.stringify(m));
     } catch {}

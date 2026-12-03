@@ -155,7 +155,9 @@ codePush.getUpdateMetadata().then((u) => Scout.setOtaId(u?.packageHash));
 scout artifacts upload <the update's composed .map> --platform ios --app <id> --debug-id <the same ID>
 ```
 
-The ID is sent as `scout.ota.id` on every span. Leave it unset when the app runs the JS shipped in the store build (and in apps without OTA updates): those errors keep matching by version and build. Errors from the store bundle always match by version and build, even if an ID is passed by mistake; errors from an update without an ID, or without a map for its ID, are shown unresolved, never against another map. Crash reports read at the next launch carry no OTA ID, since that launch may have run another update.
+Pass `otaId` to `initialize()` whenever the library can answer synchronously (HotUpdater and Expo can): errors reported before a later `Scout.setOtaId` carry no ID, so an update's startup errors stay unresolved. A `setOtaId` made before `initialize()` is held; an ID wins over `config.otaId`, but a held "no update" doesn't erase it.
+
+The ID is sent as `scout.ota.id` on every span. Leave it unset when the app runs the JS shipped in the store build (and in apps without OTA updates): those errors keep matching by version and build. Errors from the store bundle always match by version and build, even if an ID is passed by mistake; errors from an update without an ID, or without a map for its ID, are shown unresolved, never against another map. An unclean exit carries the OTA ID of the launch that died. Native crash reports read at the next launch carry none, since a report can't yet be tied to the launch that wrote it.
 
 ---
 
