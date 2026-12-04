@@ -83,7 +83,8 @@ function exitKey(report: Record<string, unknown>): string | null {
 
 /**
  * The exit-info crash records to drop: copies of an in-process crash (same
- * kind, same pid where the report has one, death 0–10 s after it) and
+ * kind, same pid where the report has one, death up to 10 s after it, or
+ * 60 s when both name the same pid) and
  * records already handled on an earlier launch. Each in-process crash
  * absorbs one record. When it absorbs one from this drain, the record's
  * tombstone moves onto the in-process report. `recent` and `seen` are
