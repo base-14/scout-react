@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `crash.source=exit_info`) next to the in-process report (`ndk_signal`
   / `uncaught_exception`), in the same session. Such a record is now dropped
   when an in-process crash of the same kind, from the same process where both
-  name one, happened up to 10 seconds before the recorded death; its OS
+  name one, happened up to 10 seconds before the recorded death (60 seconds
+  when both name the same process); its OS
   tombstone (`crash.tombstone`) moves onto the in-process crash. Exit-info
   crashes with no in-process report are still reported. An exit record
   delivered again on a later launch is reported once. JVM crash reports now

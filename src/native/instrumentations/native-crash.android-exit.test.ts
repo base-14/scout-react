@@ -170,6 +170,45 @@ describe('Android: exit-info records of crashes already reported in-process', ()
     expect(crashSpans()).toHaveLength(2);
   });
 
+  // The in-process handler can hold the process for a while (an earlier crash
+  // SDK flushing, a slow tombstone); with a pid on both sides that's still the
+  // same death, as Android doesn't hand the pid out again so soon.
+  it('a slow death with the same pid still counts once', async () => {
+    const s = await makeScout();
+    await installNativeCrashReader(
+      s,
+      fakeCrashModule([jvm(t0, 4242), exitRecord('jvm_crash', 4242, t0 + 20_000)]),
+    );
+    expect(crashSpans()).toHaveLength(1);
+  });
+
+  it('a slow native death with the same pid still counts once', async () => {
+    const s = await makeScout();
+    await installNativeCrashReader(
+      s,
+      fakeCrashModule([ndk(t0, 31659), exitRecord('native_crash', 31659, t0 + 20_000)]),
+    );
+    expect(crashSpans()).toHaveLength(1);
+  });
+
+  it('without a pid to confirm it, a death 20 s later is another crash', async () => {
+    const s = await makeScout();
+    await installNativeCrashReader(
+      s,
+      fakeCrashModule([jvm(t0), exitRecord('jvm_crash', 4242, t0 + 20_000)]),
+    );
+    expect(crashSpans()).toHaveLength(2);
+  });
+
+  it('even with the same pid, a death over a minute later is another crash', async () => {
+    const s = await makeScout();
+    await installNativeCrashReader(
+      s,
+      fakeCrashModule([jvm(t0, 4242), exitRecord('jvm_crash', 4242, t0 + 90_000)]),
+    );
+    expect(crashSpans()).toHaveLength(2);
+  });
+
   it('keeps an exit record of a death well after the in-app crash', async () => {
     const s = await makeScout();
     await installNativeCrashReader(

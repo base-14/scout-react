@@ -295,7 +295,7 @@ describe("the reader honours the release keys in every writer's report shape", (
     [
       'Android NDK signal handler',
       {
-        'crash.type': 'native_crash',
+        'crash.type': 'ndk_signal',
         'crash.report_type': 'native_signal',
         'crash.bundle_version': '0.9.0',
         ...older,

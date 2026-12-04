@@ -29,6 +29,13 @@ const MAX_KEPT = 50;
  */
 const DEATH_AFTER_MS = 10_000;
 /**
+ * With a pid on both sides, the pid and the crash kind already name the death
+ * (Android doesn't give the app's pid out again within a minute), so the
+ * handler can hold the process longer: an earlier crash SDK chained after
+ * ours flushing, or a slow tombstone for a large process.
+ */
+const DEATH_AFTER_SAME_PID_MS = 60_000;
+/**
  * A death recorded before the in-process report's time can only come from
  * the two clocks disagreeing, or from an exit record without
  * death_timestamp_ms falling back to its whole-second crash.timestamp.
@@ -104,7 +111,9 @@ export function findExitInfoDuplicates(
       if (c.k !== kind) return;
       if (c.p !== null && pid !== null && c.p !== pid) return;
       const gap = death - c.t;
-      if (gap < -DEATH_BEFORE_MS || gap > DEATH_AFTER_MS) return;
+      const after =
+        c.p !== null && pid !== null ? DEATH_AFTER_SAME_PID_MS : DEATH_AFTER_MS;
+      if (gap < -DEATH_BEFORE_MS || gap > after) return;
       // Prefer a pid match, then the closest in time.
       const better =
         best < 0 ||
