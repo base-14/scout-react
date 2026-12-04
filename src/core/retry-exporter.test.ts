@@ -137,6 +137,72 @@ describe('wrapWithRetry', () => {
     expect(onFailedAfterRetries).toHaveBeenCalledWith([{ span: 1 }]);
     expect(cb.mock.calls[0]![0].code).toBe(ExportResultCode.FAILED);
   });
+  // On a fatal error the app is about to end: backing off would outlast it,
+  // so a failed export goes straight to the offline buffer.
+  it('skips retries while retryAllowed says no, and feeds the offline hook at once', () => {
+    const inner = vi.fn((_items: unknown, cb: (r: ExportResult) => void) =>
+      cb({ code: ExportResultCode.FAILED, error: new Error('network down') }),
+    );
+    const onFailedAfterRetries = vi.fn();
+    const wrapped = wrapWithRetry({ export: inner } as MockExporter, RETRY_OPTS, {
+      onFailedAfterRetries,
+      retryAllowed: () => false,
+    });
+    const cb = vi.fn();
+    wrapped.export([{}], cb);
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(onFailedAfterRetries).toHaveBeenCalledTimes(1);
+    expect(cb.mock.calls[0]![0].code).toBe(ExportResultCode.FAILED);
+  });
+
+  it('retries as before while retryAllowed says yes', async () => {
+    const inner = vi.fn((_items: unknown, cb: (r: ExportResult) => void) =>
+      cb({ code: ExportResultCode.FAILED, error: new Error('network down') }),
+    );
+    const wrapped = wrapWithRetry({ export: inner } as MockExporter, RETRY_OPTS, {
+      retryAllowed: () => true,
+    });
+    wrapped.export([{}], vi.fn());
+    await vi.runAllTimersAsync();
+    expect(inner).toHaveBeenCalledTimes(RETRY_OPTS.maxRetries + 1);
+  });
+
+  // flush() resolves on the export callback: holding it until the batch is
+  // saved means a flush on a fatal error covers the offline write too.
+  it('completes the export only once an async offline hook has saved the batch', async () => {
+    const inner = vi.fn((_items: unknown, cb: (r: ExportResult) => void) =>
+      cb({ code: ExportResultCode.FAILED, error: { status: 503 } as Error }),
+    );
+    let saved!: () => void;
+    const onFailedAfterRetries = vi.fn(() => new Promise<void>((r) => (saved = r)));
+    const wrapped = wrapWithRetry(
+      { export: inner } as MockExporter,
+      { maxRetries: 0, initialDelayMs: 10, maxDelayMs: 100 },
+      { onFailedAfterRetries },
+    );
+    const cb = vi.fn();
+    wrapped.export([{}], cb);
+    await Promise.resolve();
+    expect(cb).not.toHaveBeenCalled();
+    saved();
+    await vi.waitFor(() => expect(cb).toHaveBeenCalledTimes(1));
+    expect(cb.mock.calls[0]![0].code).toBe(ExportResultCode.FAILED);
+  });
+
+  it('completes the export even when an async offline hook fails', async () => {
+    const inner = vi.fn((_items: unknown, cb: (r: ExportResult) => void) =>
+      cb({ code: ExportResultCode.FAILED, error: { status: 503 } as Error }),
+    );
+    const wrapped = wrapWithRetry(
+      { export: inner } as MockExporter,
+      { maxRetries: 0, initialDelayMs: 10, maxDelayMs: 100 },
+      { onFailedAfterRetries: () => Promise.reject(new Error('disk full')) },
+    );
+    const cb = vi.fn();
+    wrapped.export([{}], cb);
+    await vi.waitFor(() => expect(cb).toHaveBeenCalledTimes(1));
+  });
+
   it('is a no-op pass-through when maxRetries=0', () => {
     const inner = vi.fn((_items: unknown, cb: (r: ExportResult) => void) =>
       cb({ code: ExportResultCode.FAILED, error: new Error('network error') }),

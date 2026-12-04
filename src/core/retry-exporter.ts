@@ -4,7 +4,14 @@ interface RetryableExporter {
   export(items: unknown, callback: (result: ExportResult) => void): void;
 }
 export interface RetryHooks {
-  onFailedAfterRetries?: (items: unknown) => void;
+  /**
+   * Gets the batch a retryable failure gave up on (the offline buffer). When
+   * it returns a promise, the export completes only once it settles, so a
+   * flush covers the save.
+   */
+  onFailedAfterRetries?: (items: unknown) => void | Promise<void>;
+  /** False while retries must not be made (a fatal error is ending the app). */
+  retryAllowed?: () => boolean;
   debug?: boolean;
   label?: string;
 }
@@ -50,13 +57,26 @@ export function wrapWithRetry<E extends RetryableExporter>(
             ),
           );
         }
-        if (attempt >= opts.maxRetries || !isRetryableError(result.error)) {
+        const retryAllowed = hooks.retryAllowed?.() ?? true;
+        if (
+          attempt >= opts.maxRetries ||
+          !retryAllowed ||
+          !isRetryableError(result.error)
+        ) {
+          let saving: unknown;
           if (isRetryableError(result.error) && hooks.onFailedAfterRetries) {
             try {
-              hooks.onFailedAfterRetries(items);
+              saving = hooks.onFailedAfterRetries(items);
             } catch {}
           }
-          callback(result);
+          if (saving && typeof (saving as Promise<void>).then === 'function') {
+            (saving as Promise<void>).then(
+              () => callback(result),
+              () => callback(result),
+            );
+          } else {
+            callback(result);
+          }
           return;
         }
         attempt += 1;

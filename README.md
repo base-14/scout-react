@@ -173,7 +173,7 @@ The ID is sent as `scout.ota.id` on every span. Leave it unset when the app runs
 | Screen load time | `screen_load` | `screen.load_time` in seconds |
 | App startup | `app_startup` | cold + warm |
 | Lifecycle | `app_paused`, `app_resumed` | Web: visibilitychange; RN: AppState |
-| Errors (uncaught) | `error` span + `error.count` metric | `error.handled=false` |
+| Errors (uncaught) | `error` span + `error.count` metric | `error.handled=false`. RN: a fatal error is flushed before React Native ends the app (waits at most 2 s) |
 | Errors (manual / boundary) | `error` span | `error.handled=true`, `error.component_stack` if from a React boundary |
 | Unhandled rejections | `error` span | Web: window event; RN: HermesInternal |
 | Long tasks | `long_task` | Default threshold 100ms |

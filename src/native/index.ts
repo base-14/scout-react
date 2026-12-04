@@ -24,6 +24,7 @@ import type { BreadcrumbManager } from '../core/breadcrumb-manager';
 import { wrapWithRetry } from '../core/retry-exporter';
 import { createReleaseTracers } from '../core/release-tracers';
 import { HeldOtaId } from '../core/ota-id';
+import { createFatalFlush, createGlobalErrorHandler } from './fatal-handler';
 import { buildOfflineWiring } from '../core/offline-wiring';
 import {
   EnabledGate,
@@ -79,6 +80,8 @@ let _bootingCore: ScoutCore | null = null;
 let _pendingUserSampling: { value: boolean | null } | undefined;
 /** A `setEnabled` call made before `init()` constructed the core; it wins over `config.enabled`. */
 let _pendingEnabled: { value: boolean } | undefined;
+/** Fatal-error flushes running now: exporters don't back off while any is. */
+const _fatalExport = { active: 0 };
 /** A `setOtaId` call made before `init()` constructed the core; an ID wins over `config.otaId`, a clear doesn't erase it. */
 const _heldOtaId = new HeldOtaId();
 const _disposers: Array<() => void> = [];
@@ -109,21 +112,37 @@ export const Scout = {
     let installedEarlyHandler = false;
     const wantsErrorTracking = config.enableErrorTracking !== false;
     if (ErrorUtils?.setGlobalHandler && wantsErrorTracking) {
-      ErrorUtils.setGlobalHandler((error: unknown, isFatal?: boolean) => {
-        if (isSuppressingSdkErrors()) {
-          if (originalHandler) originalHandler(error, isFatal);
-          return;
-        }
-        try {
-          if (_instance) {
+      ErrorUtils.setGlobalHandler(
+        createGlobalErrorHandler({
+          suppress: isSuppressingSdkErrors,
+          report: (error, isFatal) => {
+            if (!_instance) {
+              earlyBuffer.push({ error, isFatal });
+              return false;
+            }
             if (isFatal) _instance.reportUncaught(error);
             else _instance.reportError(error, { handled: false });
-          } else {
-            earlyBuffer.push({ error, isFatal: !!isFatal });
-          }
-        } catch {}
-        if (originalHandler) originalHandler(error, isFatal);
-      });
+            return true;
+          },
+          // A fatal error is handed on only after this (or the timeout), so the
+          // error span leaves the device, or reaches the offline buffer, before
+          // React Native ends the app.
+          flush: createFatalFlush({
+            mode: _fatalExport,
+            flushTraces: async () =>
+              (Scout as any)._providers?.traceProvider.forceFlush(),
+            flushOthers: async () => {
+              const p = (Scout as any)._providers;
+              if (!p) return;
+              await Promise.allSettled([
+                p.meterProvider.forceFlush(),
+                p.loggerProvider.forceFlush(),
+              ]);
+            },
+          }),
+          original: originalHandler,
+        }),
+      );
       installedEarlyHandler = true;
     }
     const resolved = resolveConfig(config);
@@ -172,7 +191,12 @@ export const Scout = {
         gate,
       ),
       resolved.exportRetry,
-      { ...offline.hooks.traces, debug: !!resolved.debug, label: 'traces' },
+      {
+        ...offline.hooks.traces,
+        debug: !!resolved.debug,
+        label: 'traces',
+        retryAllowed: () => _fatalExport.active === 0,
+      },
     );
     const spanProcessors = [
       new GatedSpanProcessor(
@@ -197,7 +221,12 @@ export const Scout = {
         gate,
       ),
       resolved.exportRetry,
-      { ...offline.hooks.metrics, debug: !!resolved.debug, label: 'metrics' },
+      {
+        ...offline.hooks.metrics,
+        debug: !!resolved.debug,
+        label: 'metrics',
+        retryAllowed: () => _fatalExport.active === 0,
+      },
     );
     const meterProvider = new MeterProvider({
       resource,
@@ -223,7 +252,12 @@ export const Scout = {
         gate,
       ),
       resolved.exportRetry,
-      { ...offline.hooks.logs, debug: !!resolved.debug, label: 'logs' },
+      {
+        ...offline.hooks.logs,
+        debug: !!resolved.debug,
+        label: 'logs',
+        retryAllowed: () => _fatalExport.active === 0,
+      },
     );
     const loggerProvider = new LoggerProvider({
       resource,
