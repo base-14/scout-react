@@ -167,6 +167,9 @@ export async function installNativeCrashReader(
         }
         delete attrs['crash.error_type'];
         const common = scout.commonAttributes();
+        // Written by an earlier launch, which may have run another OTA update
+        // (they apply on restart): the running one's ID would be wrong here.
+        delete common[ATTR.SCOUT_OTA_ID];
         const crashedSessionId =
           (report['crash.previous_session_id'] as string | undefined) ??
           (report['crash.session_id'] as string | undefined);
