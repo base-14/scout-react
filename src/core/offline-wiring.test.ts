@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   BasicTracerProvider,
   InMemorySpanExporter,
@@ -43,9 +43,9 @@ describe('offline wiring', () => {
     ).then(() => {
       done = true;
     });
-    for (let i = 0; i < 5 && !release; i++) await Promise.resolve();
+    await vi.waitFor(() => expect(release).toBeDefined());
     expect(done).toBe(false);
-    release?.();
+    release();
     await p;
     expect(done).toBe(true);
     expect(stored).toHaveLength(1);

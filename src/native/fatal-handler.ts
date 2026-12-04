@@ -83,18 +83,22 @@ export function createGlobalErrorHandler(
 
 /**
  * The flush for a fatal error. Traces go first and alone, so the error span
- * isn't competing with metrics and logs inside the timeout. While it runs,
- * `mode.noRetry` tells the exporters not to back off: a failed export goes
- * straight to the offline buffer (when enabled) instead of waiting out a retry
- * the app won't live to make. Cleared afterwards, as the app can live on.
+ * isn't competing with metrics and logs inside the timeout. While any such
+ * flush runs (`mode.active` > 0), the exporters don't back off: a failed
+ * export goes straight to the offline buffer (when enabled) instead of
+ * waiting out a retry the app won't live to make. A count, not a flag: a
+ * flush that timed out can still be running when the next fatal error starts
+ * another, and its end must not turn retries back on for that one. A batch
+ * already waiting out a retry delay keeps waiting; only batches exported from
+ * here on skip it, the error span's among them.
  */
 export function createFatalFlush(deps: {
-  mode: { noRetry: boolean };
+  mode: { active: number };
   flushTraces(): Promise<unknown>;
   flushOthers(): Promise<unknown>;
 }): () => Promise<void> {
   return async () => {
-    deps.mode.noRetry = true;
+    deps.mode.active += 1;
     try {
       try {
         await deps.flushTraces();
@@ -103,7 +107,7 @@ export function createFatalFlush(deps: {
         await deps.flushOthers();
       } catch {}
     } finally {
-      deps.mode.noRetry = false;
+      deps.mode.active -= 1;
     }
   };
 }

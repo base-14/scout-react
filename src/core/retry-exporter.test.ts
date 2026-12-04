@@ -144,17 +144,15 @@ describe('wrapWithRetry', () => {
       cb({ code: ExportResultCode.FAILED, error: new Error('network down') }),
     );
     const onFailedAfterRetries = vi.fn();
-    let allowed = false;
     const wrapped = wrapWithRetry({ export: inner } as MockExporter, RETRY_OPTS, {
       onFailedAfterRetries,
-      retryAllowed: () => allowed,
+      retryAllowed: () => false,
     });
     const cb = vi.fn();
     wrapped.export([{}], cb);
     expect(inner).toHaveBeenCalledTimes(1);
     expect(onFailedAfterRetries).toHaveBeenCalledTimes(1);
     expect(cb.mock.calls[0]![0].code).toBe(ExportResultCode.FAILED);
-    allowed = true;
   });
 
   it('retries as before while retryAllowed says yes', async () => {

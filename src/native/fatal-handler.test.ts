@@ -175,24 +175,24 @@ describe('global JS error handler', () => {
 describe('flush on a fatal error', () => {
   it('flushes traces first, without retries, then metrics and logs', async () => {
     const order: string[] = [];
-    const mode = { noRetry: false };
+    const mode = { active: 0 };
     const flush = createFatalFlush({
       mode,
       flushTraces: async () => {
-        order.push(`traces noRetry=${mode.noRetry}`);
+        order.push(`traces active=${mode.active}`);
       },
       flushOthers: async () => {
-        order.push(`others noRetry=${mode.noRetry}`);
+        order.push(`others active=${mode.active}`);
       },
     });
     await flush();
-    expect(order).toEqual(['traces noRetry=true', 'others noRetry=true']);
+    expect(order).toEqual(['traces active=1', 'others active=1']);
     // The app can live on (a dismissed red screen): retries come back.
-    expect(mode.noRetry).toBe(false);
+    expect(mode.active).toBe(0);
   });
 
   it('still flushes the rest, and restores retries, when traces fail', async () => {
-    const mode = { noRetry: false };
+    const mode = { active: 0 };
     const flushOthers = vi.fn(async () => {});
     await createFatalFlush({
       mode,
@@ -202,6 +202,31 @@ describe('flush on a fatal error', () => {
       flushOthers,
     })();
     expect(flushOthers).toHaveBeenCalledTimes(1);
-    expect(mode.noRetry).toBe(false);
+    expect(mode.active).toBe(0);
+  });
+
+  // A first flush that timed out can still be running when a second fatal
+  // error starts another: its end must not turn retries back on for it.
+  it('keeps retries off until every overlapping flush has ended', async () => {
+    const mode = { active: 0 };
+    let endFirst!: () => void;
+    let endSecond!: () => void;
+    const first = createFatalFlush({
+      mode,
+      flushTraces: () => new Promise<void>((r) => (endFirst = r)),
+      flushOthers: async () => {},
+    })();
+    const second = createFatalFlush({
+      mode,
+      flushTraces: () => new Promise<void>((r) => (endSecond = r)),
+      flushOthers: async () => {},
+    })();
+    expect(mode.active).toBe(2);
+    endFirst();
+    await first;
+    expect(mode.active).toBe(1);
+    endSecond();
+    await second;
+    expect(mode.active).toBe(0);
   });
 });

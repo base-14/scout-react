@@ -80,9 +80,9 @@ let _bootingCore: ScoutCore | null = null;
 let _pendingUserSampling: { value: boolean | null } | undefined;
 /** A `setEnabled` call made before `init()` constructed the core; it wins over `config.enabled`. */
 let _pendingEnabled: { value: boolean } | undefined;
+/** Fatal-error flushes running now: exporters don't back off while any is. */
+const _fatalExport = { active: 0 };
 /** A `setOtaId` call made before `init()` constructed the core; an ID wins over `config.otaId`, a clear doesn't erase it. */
-/** Set while a fatal error's flush runs: exporters don't back off then. */
-const _fatalExport = { noRetry: false };
 const _heldOtaId = new HeldOtaId();
 const _disposers: Array<() => void> = [];
 const _pendingNavigationRefs: any[] = [];
@@ -195,7 +195,7 @@ export const Scout = {
         ...offline.hooks.traces,
         debug: !!resolved.debug,
         label: 'traces',
-        retryAllowed: () => !_fatalExport.noRetry,
+        retryAllowed: () => _fatalExport.active === 0,
       },
     );
     const spanProcessors = [
@@ -225,7 +225,7 @@ export const Scout = {
         ...offline.hooks.metrics,
         debug: !!resolved.debug,
         label: 'metrics',
-        retryAllowed: () => !_fatalExport.noRetry,
+        retryAllowed: () => _fatalExport.active === 0,
       },
     );
     const meterProvider = new MeterProvider({
@@ -256,7 +256,7 @@ export const Scout = {
         ...offline.hooks.logs,
         debug: !!resolved.debug,
         label: 'logs',
-        retryAllowed: () => !_fatalExport.noRetry,
+        retryAllowed: () => _fatalExport.active === 0,
       },
     );
     const loggerProvider = new LoggerProvider({
