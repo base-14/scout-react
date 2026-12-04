@@ -24,7 +24,7 @@ import type { BreadcrumbManager } from '../core/breadcrumb-manager';
 import { wrapWithRetry } from '../core/retry-exporter';
 import { createReleaseTracers } from '../core/release-tracers';
 import { HeldOtaId } from '../core/ota-id';
-import { createGlobalErrorHandler } from './fatal-handler';
+import { createFatalFlush, createGlobalErrorHandler } from './fatal-handler';
 import { buildOfflineWiring } from '../core/offline-wiring';
 import {
   EnabledGate,
@@ -81,6 +81,8 @@ let _pendingUserSampling: { value: boolean | null } | undefined;
 /** A `setEnabled` call made before `init()` constructed the core; it wins over `config.enabled`. */
 let _pendingEnabled: { value: boolean } | undefined;
 /** A `setOtaId` call made before `init()` constructed the core; an ID wins over `config.otaId`, a clear doesn't erase it. */
+/** Set while a fatal error's flush runs: exporters don't back off then. */
+const _fatalExport = { noRetry: false };
 const _heldOtaId = new HeldOtaId();
 const _disposers: Array<() => void> = [];
 const _pendingNavigationRefs: any[] = [];
@@ -123,8 +125,21 @@ export const Scout = {
             return true;
           },
           // A fatal error is handed on only after this (or the timeout), so the
-          // error span leaves the device before React Native ends the app.
-          flush: () => Scout.flush(),
+          // error span leaves the device, or reaches the offline buffer, before
+          // React Native ends the app.
+          flush: createFatalFlush({
+            mode: _fatalExport,
+            flushTraces: async () =>
+              (Scout as any)._providers?.traceProvider.forceFlush(),
+            flushOthers: async () => {
+              const p = (Scout as any)._providers;
+              if (!p) return;
+              await Promise.allSettled([
+                p.meterProvider.forceFlush(),
+                p.loggerProvider.forceFlush(),
+              ]);
+            },
+          }),
           original: originalHandler,
         }),
       );
@@ -176,7 +191,12 @@ export const Scout = {
         gate,
       ),
       resolved.exportRetry,
-      { ...offline.hooks.traces, debug: !!resolved.debug, label: 'traces' },
+      {
+        ...offline.hooks.traces,
+        debug: !!resolved.debug,
+        label: 'traces',
+        retryAllowed: () => !_fatalExport.noRetry,
+      },
     );
     const spanProcessors = [
       new GatedSpanProcessor(
@@ -201,7 +221,12 @@ export const Scout = {
         gate,
       ),
       resolved.exportRetry,
-      { ...offline.hooks.metrics, debug: !!resolved.debug, label: 'metrics' },
+      {
+        ...offline.hooks.metrics,
+        debug: !!resolved.debug,
+        label: 'metrics',
+        retryAllowed: () => !_fatalExport.noRetry,
+      },
     );
     const meterProvider = new MeterProvider({
       resource,
@@ -227,7 +252,12 @@ export const Scout = {
         gate,
       ),
       resolved.exportRetry,
-      { ...offline.hooks.logs, debug: !!resolved.debug, label: 'logs' },
+      {
+        ...offline.hooks.logs,
+        debug: !!resolved.debug,
+        label: 'logs',
+        retryAllowed: () => !_fatalExport.noRetry,
+      },
     );
     const loggerProvider = new LoggerProvider({
       resource,

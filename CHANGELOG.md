@@ -14,8 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Hermes stack and `scout.ota.id`) and every span still queued for export were
   lost; only a native crash report without JS frames arrived. A fatal error is
   now reported and the queue flushed before React Native's own handler runs,
-  waiting at most 2 seconds, so an offline or slow network delays the crash by
-  no more than that. Non-fatal errors are handed on at once, as before.
+  traces first, waiting at most 2 seconds; an offline or slow network delays
+  the crash by no more than that. Without a network the error span is lost,
+  unless the offline buffer (`offlineBuffer`) is enabled: then a failed export
+  goes straight to it, with no retry backoff, and the flush waits for the
+  write. Later fatal errors still reach React Native's handler when the app
+  survives one (a dismissed red screen in development). Non-fatal errors are
+  handed on at once, as before.
 
 ### Added
 

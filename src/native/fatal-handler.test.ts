@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createGlobalErrorHandler, FATAL_FLUSH_TIMEOUT_MS } from './fatal-handler';
+import {
+  createFatalFlush,
+  createGlobalErrorHandler,
+  FATAL_FLUSH_TIMEOUT_MS,
+} from './fatal-handler';
 
 function deps(overrides: Partial<Parameters<typeof createGlobalErrorHandler>[0]> = {}) {
   const calls: string[] = [];
@@ -105,6 +109,43 @@ describe('global JS error handler', () => {
     expect((d.original.mock.calls[0]![0] as Error).message).toBe('first');
   });
 
+  // React Native doesn't always end the app: in development the red screen
+  // can be dismissed, and an app's own handler may show an error screen. Each
+  // later fatal error must still reach it.
+  it('fatal errors one after the other each reach React Native', async () => {
+    const { d, finishFlush } = deps();
+    const handler = createGlobalErrorHandler(d);
+    handler(new Error('first'), true);
+    finishFlush();
+    await vi.runAllTimersAsync();
+    handler(new Error('second'), true);
+    finishFlush();
+    await vi.runAllTimersAsync();
+    expect(d.original).toHaveBeenCalledTimes(2);
+    expect((d.original.mock.calls[1]![0] as Error).message).toBe('second');
+  });
+
+  it('a later fatal error reaches React Native after an earlier one timed out', async () => {
+    const { d, finishFlush } = deps();
+    const handler = createGlobalErrorHandler(d);
+    handler(new Error('first'), true);
+    await vi.advanceTimersByTimeAsync(FATAL_FLUSH_TIMEOUT_MS);
+    handler(new Error('second'), true);
+    finishFlush();
+    await vi.runAllTimersAsync();
+    expect(d.original).toHaveBeenCalledTimes(2);
+  });
+
+  // Errors before initialize() are buffered with this flag and replayed as
+  // uncaught (fatal) or unhandled (non-fatal): it must be a real boolean.
+  it('reports isFatal as true or false, never undefined', () => {
+    const { d } = deps();
+    const handler = createGlobalErrorHandler(d);
+    handler(new Error('a'));
+    handler(new Error('b'), false);
+    expect(d.report.mock.calls.map((c) => c[1])).toEqual([false, false]);
+  });
+
   it('errors raised by the SDK itself go straight on, unreported', () => {
     const { d } = deps({ suppress: vi.fn(() => true) });
     createGlobalErrorHandler(d)(new Error('sdk'), true);
@@ -128,5 +169,39 @@ describe('global JS error handler', () => {
     finishFlush();
     await vi.runAllTimersAsync();
     expect(d.flush).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('flush on a fatal error', () => {
+  it('flushes traces first, without retries, then metrics and logs', async () => {
+    const order: string[] = [];
+    const mode = { noRetry: false };
+    const flush = createFatalFlush({
+      mode,
+      flushTraces: async () => {
+        order.push(`traces noRetry=${mode.noRetry}`);
+      },
+      flushOthers: async () => {
+        order.push(`others noRetry=${mode.noRetry}`);
+      },
+    });
+    await flush();
+    expect(order).toEqual(['traces noRetry=true', 'others noRetry=true']);
+    // The app can live on (a dismissed red screen): retries come back.
+    expect(mode.noRetry).toBe(false);
+  });
+
+  it('still flushes the rest, and restores retries, when traces fail', async () => {
+    const mode = { noRetry: false };
+    const flushOthers = vi.fn(async () => {});
+    await createFatalFlush({
+      mode,
+      flushTraces: async () => {
+        throw new Error('network');
+      },
+      flushOthers,
+    })();
+    expect(flushOthers).toHaveBeenCalledTimes(1);
+    expect(mode.noRetry).toBe(false);
   });
 });

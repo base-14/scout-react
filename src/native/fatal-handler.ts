@@ -10,6 +10,10 @@
  * offline or slow network delays the crash by at most that long. Non-fatal
  * errors are handed on at once, as before. The same approach as Sentry's
  * React Native SDK.
+ *
+ * The delay is deliberate: for up to that long the app keeps running after
+ * the fatal error (a render error leaves the screen blank, timers still fire)
+ * before React Native ends it.
  */
 
 /** Longest a fatal error waits for the flush before React Native gets it. */
@@ -35,6 +39,9 @@ export function createGlobalErrorHandler(
 ): (error: unknown, isFatal?: boolean) => void {
   // A fatal error being flushed: React Native gets it once the flush ends, and
   // a second fatal error in the meantime must not end the app a second way.
+  // Cleared once it is handed on: React Native doesn't always end the app (a
+  // dismissed red screen in development, an app handler that shows an error
+  // screen), and later fatal errors must still reach it.
   let handingOnFatal = false;
   return (error, isFatal) => {
     const forward = () => {
@@ -61,6 +68,7 @@ export function createGlobalErrorHandler(
       if (done) return;
       done = true;
       forward();
+      handingOnFatal = false;
     };
     const timer = setTimeout(handOn, deps.timeoutMs ?? FATAL_FLUSH_TIMEOUT_MS);
     Promise.resolve()
@@ -70,5 +78,32 @@ export function createGlobalErrorHandler(
         clearTimeout(timer);
         handOn();
       });
+  };
+}
+
+/**
+ * The flush for a fatal error. Traces go first and alone, so the error span
+ * isn't competing with metrics and logs inside the timeout. While it runs,
+ * `mode.noRetry` tells the exporters not to back off: a failed export goes
+ * straight to the offline buffer (when enabled) instead of waiting out a retry
+ * the app won't live to make. Cleared afterwards, as the app can live on.
+ */
+export function createFatalFlush(deps: {
+  mode: { noRetry: boolean };
+  flushTraces(): Promise<unknown>;
+  flushOthers(): Promise<unknown>;
+}): () => Promise<void> {
+  return async () => {
+    deps.mode.noRetry = true;
+    try {
+      try {
+        await deps.flushTraces();
+      } catch {}
+      try {
+        await deps.flushOthers();
+      } catch {}
+    } finally {
+      deps.mode.noRetry = false;
+    }
   };
 }

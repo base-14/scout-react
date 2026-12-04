@@ -54,13 +54,15 @@ function makeHook(
   serialize: (items: unknown) => Uint8Array | undefined,
 ): RetryHooks {
   return {
-    onFailedAfterRetries: (items) => {
+    // Resolves once the batch is stored, so a flush (a fatal error's above
+    // all) covers the write.
+    onFailedAfterRetries: async (items) => {
       try {
         const arr = Array.isArray(items) ? items : [items];
         const bytes = serialize(arr);
         if (!bytes || bytes.length === 0) return;
         const payload = new TextDecoder().decode(bytes);
-        if (payload) void buffer.enqueue(signal, payload, arr.length);
+        if (payload) await buffer.enqueue(signal, payload, arr.length);
       } catch {}
     },
   };
