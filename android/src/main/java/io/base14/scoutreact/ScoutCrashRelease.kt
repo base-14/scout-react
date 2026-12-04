@@ -98,9 +98,27 @@ internal object ScoutProcessReleases {
     }
   }
 
-  /** Adds [entry], keeping the [MAX_RECORDS] most recently started. */
-  fun record(records: List<ScoutProcessRelease>, entry: ScoutProcessRelease): List<ScoutProcessRelease> =
-    (records + entry).sortedBy { it.startMs }.takeLast(MAX_RECORDS)
+  /**
+   * How far apart two start times of one process can be: the start time is
+   * estimated from the wall clock and uptime, read a moment apart.
+   */
+  const val SAME_PROCESS_SLACK_MS = 1_000L
+
+  /**
+   * Adds [entry], keeping the [MAX_RECORDS] most recently started. A process
+   * already recorded (the module starts again on every JS reload in one
+   * process) leaves [records] as they are, so reloads can't push out the
+   * records of processes that died.
+   */
+  fun record(records: List<ScoutProcessRelease>, entry: ScoutProcessRelease): List<ScoutProcessRelease> {
+    val known = records.any {
+      it.pid == entry.pid &&
+        it.processName == entry.processName &&
+        kotlin.math.abs(it.startMs - entry.startMs) <= SAME_PROCESS_SLACK_MS
+    }
+    if (known) return records
+    return (records + entry).sortedBy { it.startMs }.takeLast(MAX_RECORDS)
+  }
 
   /**
    * The release of the process [pid] / [processName] that died at [deathMs]:

@@ -87,11 +87,18 @@ static void writeStrField(int fd, const char *key, const char *value) {
 static void copyJsonEscaped(const char *src, char *dst, size_t cap) {
   size_t o = 0;
   if (src != NULL) {
-    for (const char *p = src; *p && o + 2 < cap; p++) {
+    const char *p = src;
+    for (; *p && o + 2 < cap; p++) {
       char c = *p;
       if ((unsigned char)c < 0x20) continue;
       if (c == '"' || c == '\\') dst[o++] = '\\';
       dst[o++] = c;
+    }
+    // Cut short in the middle of a multi-byte UTF-8 character: drop its
+    // leading bytes too, so the report stays valid UTF-8.
+    if (((unsigned char)*p & 0xC0) == 0x80) {
+      while (o > 0 && ((unsigned char)dst[o - 1] & 0xC0) == 0x80) o--;
+      if (o > 0 && ((unsigned char)dst[o - 1] & 0xC0) == 0xC0) o--;
     }
   }
   dst[o] = 0;
@@ -204,6 +211,8 @@ chain:
   raise(sig);
 }
 
+// Not installed: KSCrash handles signals. Kept as a fallback, so it writes the
+// same report fields (release included) as the KSCrash path.
 void ScoutSignalHandlerInstall(NSString *crashDir) {
   if (g_installed) return;
   if (crashDir == nil) return;

@@ -78,6 +78,44 @@ class CrashReleaseTest {
     assertEquals(ScoutProcessReleases.MAX_RECORDS + 5, records.maxOf { it.pid })
   }
 
+  // The module starts again on every JS reload in one process (a dev reload,
+  // expo-updates' reloadAsync after an OTA update). Re-recording the same
+  // process must not push out the records of processes that really died.
+  @Test
+  fun `recording the same process again keeps one record`() {
+    val first = ScoutProcessRelease(100, main, 1_000L, v1)
+    val once = ScoutProcessReleases.record(emptyList(), first)
+    val again = ScoutProcessReleases.record(once, first)
+    assertEquals(once, again)
+    assertEquals(1, again.size)
+  }
+
+  // Its start time is estimated from two clocks read a moment apart, so a
+  // re-record can be a few milliseconds off.
+  @Test
+  fun `a re-record with a slightly different start time is the same process`() {
+    val once = ScoutProcessReleases.record(emptyList(), ScoutProcessRelease(100, main, 1_000L, v1))
+    val again = ScoutProcessReleases.record(once, ScoutProcessRelease(100, main, 1_003L, v1))
+    assertEquals(once, again)
+  }
+
+  @Test
+  fun `reloads do not push out the records of processes that died`() {
+    var records = ScoutProcessReleases.record(emptyList(), ScoutProcessRelease(100, main, 1_000L, v1))
+    repeat(ScoutProcessReleases.MAX_RECORDS + 5) {
+      records = ScoutProcessReleases.record(records, ScoutProcessRelease(200, main, 9_000L + it % 3, v2))
+    }
+    assertEquals(2, records.size)
+    assertEquals(v1, ScoutProcessReleases.releaseFor(records, 100, main, 5_000L, emptyList()))
+  }
+
+  @Test
+  fun `a later process that reuses the pid is recorded separately`() {
+    val once = ScoutProcessReleases.record(emptyList(), ScoutProcessRelease(100, main, 1_000L, v1))
+    val later = ScoutProcessReleases.record(once, ScoutProcessRelease(100, main, 60_000L, v2))
+    assertEquals(2, later.size)
+  }
+
   @Test
   fun `an exit gets the release its own process recorded at start`() {
     // 1.0.0 ran as pid 100 and crashed; 1.1.0 is draining the record now.

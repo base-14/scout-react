@@ -272,7 +272,7 @@ describe('crash replayed under the release that crashed', () => {
 // The release keys each native writer stamps on its report (see
 // ios/ScoutSignalHandler.m, ios/ScoutKSCrashIntegration.swift,
 // android/src/main/cpp/scout_signal_handler.c and ScoutCrashModule.kt).
-describe('every crash writer names the release that crashed', () => {
+describe("the reader honours the release keys in every writer's report shape", () => {
   let rec: Recorder;
   const resource = resourceFromAttributes(RUNNING);
   beforeEach(() => {

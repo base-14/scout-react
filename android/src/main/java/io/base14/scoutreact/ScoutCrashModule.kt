@@ -515,6 +515,8 @@ private object ScoutExitInfoCollector {
         known,
         ScoutProcessRelease(Process.myPid(), name, startMs, release),
       )
+      // Already recorded (a JS reload): skip the synchronous write.
+      if (updated == known) return
       prefs.edit().putString(KEY_PROCESS_RELEASES, ScoutProcessReleases.encode(updated)).commit()
     } catch (_: Throwable) {
     }

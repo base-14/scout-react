@@ -368,6 +368,8 @@ private enum ScoutAccessibilityQueries {
   }
 }
 
+// Not installed: KSCrash handles NSExceptions. Kept as a fallback, so it
+// writes the same report fields (release included) as the KSCrash path.
 private final class ScoutCrashInstaller {
   private static let syncQueue = DispatchQueue(label: "io.base14.scout-crash")
   private(set) static var isInstalled = false
