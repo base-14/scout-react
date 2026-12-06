@@ -62,24 +62,23 @@ interface SplitCause {
 }
 
 /**
- * `error.causes_json` for `causes`: valid JSON of at most `maxLen` characters
- * (escapes included; `[]` when not even one bare cause fits, for a tiny
- * `maxLen`, which must be at least 2, the length of `[]`). Causes that fit
- * come out exactly as `JSON.stringify(causes)`.
+ * `error.causes_json` for `causes`: valid JSON of at most `maxLen`
+ * characters (escapes included; `[]` when not even one bare cause fits, for
+ * a tiny `maxLen`, which must be at least 2, the length of `[]`). Causes
+ * that fit come out exactly as `JSON.stringify(causes)`.
  *
  * Each field is first held to what could ever fit: a cause's stack is cut at
- * whole lines to `stackMaxLen`, its type to `CAUSE_TYPE_MAX_LEN`, its message
- * to `maxLen`. Over the cap, frames are what symbolication needs, and the
- * direct cause's matter most: when there are frames, every message is cut to a
- * quarter of the cap (an HTTP body in a message must not cost the frames);
- * then the direct cause
- * keeps as many frames as fit; then as many deeper causes as fit with their
- * stack cut to its first line, dropping the rest from the end; then the room
- * left goes to their frames, shallowest cause first. When even the direct
- * cause's first stack line doesn't fit, its stack goes and its message is cut
- * to the longest that fits. Encoded line lengths are measured once, so this
- * costs a few encodings, not one per frame. `truncated` says whether anything
- * was cut.
+ * whole lines to `stackMaxLen`, its type to `CAUSE_TYPE_MAX_LEN`, its
+ * message to `maxLen`. Over the cap, frames are what symbolication needs,
+ * and the direct cause's matter most: when there are frames, every message
+ * is cut to a quarter of the cap (an HTTP body in a message must not cost
+ * the frames); then the direct cause keeps as many frames as fit; then as
+ * many deeper causes as fit with their stack cut to its first line, dropping
+ * the rest from the end; then the room left goes to their frames, shallowest
+ * cause first. When even the direct cause's first stack line doesn't fit,
+ * its stack goes and its message is cut to the longest that fits. Encoded
+ * line lengths are measured once, so this costs a few encodings, not one per
+ * frame. `truncated` says whether anything was cut.
  */
 export function encodeCauses(
   causes: ErrorCause[],
