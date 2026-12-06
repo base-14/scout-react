@@ -58,8 +58,9 @@ enum ScoutKSCrashIntegration {
     config.enableSwapCxaThrow = true
     // The release again, in user info, before install so no crash goes out
     // without it: a report can arrive without its system section (see
-    // ScoutCrashReleaseInfo). userInfo is held in memory and install keeps it
-    // (the configuration sets none).
+    // ScoutCrashReleaseInfo). userInfo is held in memory (g_userInfoJSON) and
+    // install keeps it: KSCrashC.c replaces it only when
+    // configuration->userInfoJSON != NULL, and this configuration sets none.
     for (key, value) in ScoutCrashReleaseInfo.userInfo(fromBundleInfo: Bundle.main.infoDictionary) {
       mergeUserInfo(key, value)
     }
@@ -328,8 +329,10 @@ enum ScoutKSCrashIntegration {
       }
     }
 
-    if let user = report["user"] as? [String: Any] {
-      let resolved = resolveUserInfo(user)
+    // Resolved once: the release fallback below reads it too.
+    let userInfo = (report["user"] as? [String: Any]).map(resolveUserInfo) ?? [:]
+    if report["user"] is [String: Any] {
+      let resolved = userInfo
       if let crumbs = resolved["scout.breadcrumbs"] as? String, !crumbs.isEmpty {
         out["crash.breadcrumbs"] = crumbs
       }
@@ -350,7 +353,6 @@ enum ScoutKSCrashIntegration {
 
     // After the system section: its release wins, and either way the report
     // says where its release came from.
-    let userInfo = (report["user"] as? [String: Any]).map(resolveUserInfo) ?? [:]
     ScoutCrashReleaseInfo.applyFallback(user: userInfo, to: &out)
 
     out["crash.report_type"] = "kscrash"

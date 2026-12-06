@@ -78,6 +78,7 @@ jobs:
   ios-unit-tests:
     name: ios unit tests (swift)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # A pinned toolchain, not whatever Swift the runner image ships.
     container: swift:6.0-noble
 
