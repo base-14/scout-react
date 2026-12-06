@@ -167,4 +167,85 @@ describe('encodeCauses', () => {
     const out = encodeCauses([{ message: 'only a message', source: 'source' }]);
     expect(parse(out.json)).toEqual([{ message: 'only a message', source: 'source' }]);
   });
+
+  // --- From review: run time, the cap, and what survives ---
+
+  it('stays within the cap whatever the type (an error name can be long)', () => {
+    const out = encodeCauses([
+      { message: 'm', type: 'T'.repeat(5000), stack: 'x', source: 'source' },
+    ]);
+    expect(out.json.length).toBeLessThanOrEqual(CAUSES_JSON_MAX_LEN);
+    expect(parse(out.json)[0]!.message).toBe('m');
+  });
+
+  it('is an empty list when even one bare cause cannot fit (a tiny cap)', () => {
+    const out = encodeCauses([{ message: 'm', source: 'source' }], { maxLen: 10 });
+    expect(out.json).toBe('[]');
+    expect(out.truncated).toBe(true);
+  });
+
+  // Escapes take more room encoded than in memory; the message keeps as much
+  // as fits, not an over-cut (or empty) remainder.
+  it('keeps as much of an escape-heavy message as fits', () => {
+    for (const message of [
+      '"'.repeat(10_000),
+      '\u0001'.repeat(10_000),
+      '\ud800'.repeat(10_000),
+    ]) {
+      const out = encodeCauses([{ message, source: 'source' }]);
+      expect(out.json.length).toBeLessThanOrEqual(CAUSES_JSON_MAX_LEN);
+      // Encoded ~2-6 characters each: well over 500 of them fit.
+      expect(parse(out.json)[0]!.message.length).toBeGreaterThan(500);
+      expect(out.json.length).toBeGreaterThan(CAUSES_JSON_MAX_LEN - 10);
+    }
+  });
+
+  // A deep cause with a huge message (an HTTP body, say) must not cost the
+  // direct cause its frames: it is the deep cause that goes.
+  it("keeps the direct cause's frames when a deeper cause alone overflows", () => {
+    const direct = {
+      message: 'direct',
+      stack: stackOf('Error: direct', 5),
+      source: 'source',
+    };
+    const out = encodeCauses([direct, { message: 'b'.repeat(3900), source: 'source' }]);
+    const parsed = parse(out.json);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]!.stack).toBe(direct.stack);
+  });
+
+  it('stays fast on huge messages and many short lines', () => {
+    const big = 'x'.repeat(100_000);
+    const lines = Array.from({ length: 1000 }, (_, i) => `at a${i}`).join('\n');
+    const causes: ErrorCause[] = Array.from({ length: 5 }, () => ({
+      message: big,
+      stack: `E\n${lines}`,
+      source: 'source',
+    }));
+    const t0 = Date.now();
+    const out = encodeCauses(causes);
+    expect(Date.now() - t0).toBeLessThan(100);
+    expect(out.json.length).toBeLessThanOrEqual(CAUSES_JSON_MAX_LEN);
+    const oneChar = encodeCauses([
+      {
+        message: 'm',
+        stack: Array.from({ length: 3000 }, () => 'a').join('\n'),
+        source: 'source',
+      },
+    ]);
+    expect(oneChar.json.length).toBeLessThanOrEqual(CAUSES_JSON_MAX_LEN);
+  });
+
+  // A long chain on a tight budget: the deeper causes give way, never the
+  // direct cause's frames.
+  it("never trades the direct cause's frames for deeper causes", () => {
+    const causes: ErrorCause[] = Array.from({ length: 8 }, (_, i) => ({
+      message: `${i}:${'m'.repeat(600)}`,
+      stack: stackOf(`Error: ${i}`, 6),
+      source: 'source',
+    }));
+    const parsed = parse(encodeCauses(causes).json);
+    expect(parsed[0]!.stack).toBe(causes[0]!.stack);
+    expect(parsed.length).toBeLessThan(8);
+  });
 });

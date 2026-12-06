@@ -1192,7 +1192,8 @@ function normalizeError(err: unknown): {
   stack: string;
 } {
   if (err instanceof Error) {
-    return { message: err.message, stack: err.stack ?? '' };
+    // A stack set by hand can be anything; the caps cut it as text.
+    return { message: err.message, stack: String(err.stack ?? '') };
   }
   return { message: String(err), stack: '' };
 }

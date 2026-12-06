@@ -129,7 +129,11 @@ export const ATTR = {
   ERROR_ORIGIN: 'error.origin',
   ERROR_CAUSES_JSON: 'error.causes_json',
   ERROR_WAS_TRUNCATED: 'error.was_truncated',
-  /** True when error.causes_json was shortened to fit its cap (whole frames, then causes). */
+  /**
+   * True when anything in error.causes_json was cut: a cause's stack over its
+   * cap (at whole frames), or the chain shortened to fit the JSON cap. Set only
+   * when true; absent otherwise (unlike error.was_truncated, always a boolean).
+   */
   ERROR_CAUSES_TRUNCATED: 'error.causes_truncated',
   ERROR_TIME_SINCE_APP_START_MS: 'error.time_since_app_start_ms',
   ERROR_CSP_DISPOSITION: 'error.csp.disposition',

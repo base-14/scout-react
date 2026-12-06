@@ -482,9 +482,11 @@ describe('Scout error truncation', () => {
     s.reportError(new Error('Loading failed', { cause: inner } as ErrorOptions));
     const a = recorder.spans()[0]!.attributes;
     expect(a[ATTR.ERROR_WAS_TRUNCATED]).toBe(false);
-    expect(JSON.parse(String(a[ATTR.ERROR_CAUSES_JSON]))).toEqual([
-      { message: 'db down', type: 'Error', stack: inner.stack, source: 'source' },
-    ]);
+    expect(a[ATTR.ERROR_CAUSES_JSON]).toBe(
+      JSON.stringify([
+        { message: 'db down', type: 'Error', stack: inner.stack, source: 'source' },
+      ]),
+    );
     expect(a[ATTR.ERROR_CAUSES_TRUNCATED]).toBeUndefined();
   });
 
@@ -520,7 +522,7 @@ describe('Scout error truncation', () => {
     }
   });
 
-  it('the fingerprint does not depend on where the stack was cut', async () => {
+  it('the fingerprint is the same for a cut and an uncut stack', async () => {
     const s = await makeScout();
     s.reportError(longError('same', 80));
     s.reportError(longError('same', 3));
@@ -530,7 +532,16 @@ describe('Scout error truncation', () => {
     );
   });
 
-  it('cuts the handling stack at a whole line', async () => {
+  // normalizeError used to pass a non-string err.stack straight through.
+  it('copes with an error whose stack is not a string', async () => {
+    const s = await makeScout();
+    const e = new Error('odd');
+    (e as unknown as { stack: unknown }).stack = Array.from({ length: 9000 }, () => 'x');
+    expect(() => s.reportError(e)).not.toThrow();
+    expect(typeof recorder.spans()[0]!.attributes[ATTR.ERROR_STACK_TRACE]).toBe('string');
+  });
+
+  it('keeps the handling stack within its cap', async () => {
     const s = await makeScout();
     s.reportError(new Error('x'));
     const handling = String(recorder.spans()[0]!.attributes[ATTR.ERROR_HANDLING_STACK]);

@@ -48,20 +48,34 @@ export function truncateStack(stack: string, max: number): string {
   return stack.slice(0, lineEnd).replace(/\r$/, '');
 }
 
-/** `stack` without its last line; undefined once only the first line is left. */
-function dropLastLine(stack: string): string | undefined {
-  const lineEnd = stack.lastIndexOf('\n');
-  return lineEnd <= 0 ? undefined : stack.slice(0, lineEnd).replace(/\r$/, '');
+/** A cause's `type` (the error's name): longer is cut, it can't be a real name. */
+export const CAUSE_TYPE_MAX_LEN = 200;
+
+/** Length of `s` once JSON-encoded, without the quotes. */
+const encodedLen = (s: string) => JSON.stringify(s).length - 2;
+
+/** A cause with its stack split into the first line and the frame lines after it. */
+interface SplitCause {
+  cause: ErrorCause;
+  head?: string;
+  frames: Array<{ text: string; cost: number }>;
 }
 
 /**
- * `error.causes_json` for `causes`, always valid JSON of at most `maxLen`
- * characters (escapes included). Each cause's stack is first cut at whole
- * lines to `CAUSE_STACK_MAX_LEN`. Over the cap, the chain is shortened from the
- * deepest cause up, as the direct cause matters most: frames from the end of
- * each stack, deepest cause first, down to its first line; then whole causes
- * from the end; then the direct cause's own stack line; and, last, its
- * message. Causes that fit come out exactly as `JSON.stringify(causes)`.
+ * `error.causes_json` for `causes`: valid JSON of at most `maxLen` characters
+ * (escapes included; `[]` when not even one bare cause fits, for a tiny
+ * `maxLen`). Causes that fit come out exactly as `JSON.stringify(causes)`.
+ *
+ * Each field is first held to what could ever fit: a cause's stack is cut at
+ * whole lines to `stackMaxLen`, its type to `CAUSE_TYPE_MAX_LEN`, its message
+ * to `maxLen`. Over the cap, the direct cause matters most (its frames are
+ * what symbolication needs): it keeps as many frames as fit; then as many
+ * deeper causes as fit with their stack cut to its first line, dropping the
+ * rest from the end; then the room left goes to their frames, shallowest
+ * cause first. When even the direct cause's first stack line doesn't fit,
+ * its stack goes and its message is cut to the longest that fits. Encoded
+ * line lengths are measured once, so this costs a few encodings, not one per
+ * frame.
  * `truncated` says whether anything was cut.
  */
 export function encodeCauses(
@@ -71,48 +85,81 @@ export function encodeCauses(
   const maxLen = opts.maxLen ?? CAUSES_JSON_MAX_LEN;
   const stackMaxLen = opts.stackMaxLen ?? CAUSE_STACK_MAX_LEN;
   let truncated = false;
-  const list: ErrorCause[] = causes.map((c) => {
-    if (c.stack === undefined || c.stack.length <= stackMaxLen) return { ...c };
-    truncated = true;
-    return { ...c, stack: truncateStack(c.stack, stackMaxLen) };
+  const capped: ErrorCause[] = causes.map((c) => {
+    const out = { ...c };
+    if (out.message.length > maxLen) {
+      out.message = cutChars(out.message, maxLen);
+      truncated = true;
+    }
+    if (out.type !== undefined && out.type.length > CAUSE_TYPE_MAX_LEN) {
+      out.type = cutChars(out.type, CAUSE_TYPE_MAX_LEN);
+      truncated = true;
+    }
+    if (out.stack !== undefined && out.stack.length > stackMaxLen) {
+      out.stack = truncateStack(out.stack, stackMaxLen);
+      truncated = true;
+    }
+    return out;
   });
-  const encode = () => JSON.stringify(list);
-  let json = encode();
-  if (json.length <= maxLen) return { json, truncated };
-  truncated = true;
+  const whole = JSON.stringify(capped);
+  if (whole.length <= maxLen) return { json: whole, truncated };
 
-  // Frames from the end of each stack, deepest cause first, down to the
-  // stack's first line (the error's own "Type: message" line).
-  for (let i = list.length - 1; i >= 0 && json.length > maxLen; i--) {
-    const cause = list[i]!;
-    while (json.length > maxLen && cause.stack !== undefined) {
-      const shorter = dropLastLine(cause.stack);
-      if (shorter === undefined) break;
-      cause.stack = shorter;
-      json = encode();
+  const split: SplitCause[] = capped.map((cause) => {
+    if (cause.stack === undefined) return { cause, frames: [] };
+    const [head = '', ...rest] = cause.stack.split('\n');
+    return {
+      cause,
+      head,
+      frames: rest.map((text) => ({ text, cost: encodedLen(`\n${text}`) })),
+    };
+  });
+  const withFrames = (sc: SplitCause, keep: number): ErrorCause => {
+    if (sc.head === undefined) return sc.cause;
+    const stack = [sc.head, ...sc.frames.slice(0, keep).map((f) => f.text)].join('\n');
+    return {
+      ...sc.cause,
+      stack: keep < sc.frames.length ? stack.replace(/\r$/, '') : stack,
+    };
+  };
+  const minLen = split.map((sc) => JSON.stringify(withFrames(sc, 0)).length);
+
+  // The direct cause first, with as many frames as fit; then as many deeper
+  // causes as fit in their short form (stack cut to its first line); then
+  // their frames, shallowest cause first.
+  let room = maxLen - 2 - minLen[0]!;
+  if (room >= 0) {
+    const fill = (sc: SplitCause): number => {
+      let keep = 0;
+      for (const f of sc.frames) {
+        if (f.cost > room) break;
+        room -= f.cost;
+        keep++;
+      }
+      return keep;
+    };
+    const keeps = [fill(split[0]!)];
+    for (let i = 1; i < split.length && 1 + minLen[i]! <= room; i++) {
+      room -= 1 + minLen[i]!;
+      keeps.push(0);
     }
+    for (let i = 1; i < keeps.length; i++) keeps[i] = fill(split[i]!);
+    const json = JSON.stringify(keeps.map((keep, i) => withFrames(split[i]!, keep)));
+    if (json.length <= maxLen) return { json, truncated: true };
   }
-  // Whole causes from the end, keeping the direct one.
-  while (json.length > maxLen && list.length > 1) {
-    list.pop();
-    json = encode();
+
+  // Not even the direct cause's first stack line fits: drop the stack and
+  // keep the longest message that does (binary search: escapes make the
+  // encoded length grow unevenly).
+  const direct: ErrorCause = { ...capped[0]! };
+  delete direct.stack;
+  const encodeWith = (message: string) => JSON.stringify([{ ...direct, message }]);
+  if (encodeWith('').length > maxLen) return { json: '[]', truncated: true };
+  let lo = 0;
+  let hi = direct.message.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (encodeWith(cutChars(direct.message, mid)).length <= maxLen) lo = mid;
+    else hi = mid - 1;
   }
-  // The direct cause's remaining stack line, then its message.
-  const direct = list[0];
-  if (json.length > maxLen && direct?.stack !== undefined) {
-    delete direct.stack;
-    json = encode();
-  }
-  if (json.length > maxLen && direct) {
-    // Escaping can make the message longer in JSON than in memory, so cut
-    // by the overflow and repeat until it fits.
-    while (json.length > maxLen && direct.message.length > 0) {
-      direct.message = cutChars(
-        direct.message,
-        Math.max(0, direct.message.length - (json.length - maxLen)),
-      );
-      json = encode();
-    }
-  }
-  return { json, truncated };
+  return { json: encodeWith(cutChars(direct.message, lo)), truncated: true };
 }
