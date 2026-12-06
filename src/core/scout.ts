@@ -11,6 +11,12 @@ import {
   SpanStatusCode,
 } from '@opentelemetry/api';
 import { logs, type Logger as OtelLogger } from '@opentelemetry/api-logs';
+import {
+  encodeCauses,
+  ERROR_STACK_MAX_LEN,
+  HANDLING_STACK_MAX_LEN,
+  truncateStack,
+} from './truncate';
 import { ATTR } from './attributes';
 import { isSdkOriginStack } from './sdk-origin';
 import { SPAN, BREADCRUMB_TYPE, ERROR_CLASS_SPANS } from './spans';
@@ -73,7 +79,6 @@ export interface WebViewBridgeOptions {
 }
 /** Storage key for the latest app-supplied per-user sampling value. */
 export const USER_SAMPLING_KEY = 'scout.user_sampling';
-const MAX_STACK_LEN = 8000;
 function errorFingerprint(type: string, message: string, stack: string): string {
   const firstFrame =
     (stack ?? '').split('\n').find((l) => /[\s(]at\s|^\s*at\s/.test(l)) ?? '';
@@ -118,7 +123,8 @@ function extractErrorCauses(err: unknown): Array<{
     out.push({
       message: msg,
       type: cur.name ? String(cur.name) : undefined,
-      stack: cur.stack ? String(cur.stack).slice(0, 2000) : undefined,
+      // Capped (at whole lines) with the rest of the chain in encodeCauses.
+      stack: cur.stack ? String(cur.stack) : undefined,
       source: 'source',
     });
     cur = cur.cause;
@@ -774,12 +780,14 @@ export class Scout {
     if (!this._enabled) return;
     const handled = opts?.handled ?? true;
     const { message, stack } = normalizeError(error);
-    const truncated = !!(stack && stack.length > MAX_STACK_LEN);
+    const truncated = !!(stack && stack.length > ERROR_STACK_MAX_LEN);
     const attrs: Attributes = {
       [ATTR.ERROR_ID]: uuidv4(),
       [ATTR.ERROR_TYPE]: 'manual_error',
       [ATTR.ERROR_MESSAGE]: message,
-      [ATTR.ERROR_STACK_TRACE]: truncated ? stack.slice(0, MAX_STACK_LEN) : stack,
+      [ATTR.ERROR_STACK_TRACE]: truncated
+        ? truncateStack(stack, ERROR_STACK_MAX_LEN)
+        : stack,
       [ATTR.ERROR_WAS_TRUNCATED]: truncated,
       [ATTR.ERROR_HANDLED]: String(handled),
       [ATTR.ERROR_HANDLING]: handled ? 'handled' : 'unhandled',
@@ -797,11 +805,13 @@ export class Scout {
     if (opts?.category) attrs[ATTR.ERROR_CATEGORY] = opts.category;
     const causes = extractErrorCauses(error);
     if (causes.length > 0) {
-      attrs[ATTR.ERROR_CAUSES_JSON] = JSON.stringify(causes).slice(0, 4000);
+      const encoded = encodeCauses(causes);
+      attrs[ATTR.ERROR_CAUSES_JSON] = encoded.json;
+      if (encoded.truncated) attrs[ATTR.ERROR_CAUSES_TRUNCATED] = true;
     }
     try {
       const handling = new Error('handling-stack').stack ?? '';
-      attrs[ATTR.ERROR_HANDLING_STACK] = handling.slice(0, 2000);
+      attrs[ATTR.ERROR_HANDLING_STACK] = truncateStack(handling, HANDLING_STACK_MAX_LEN);
     } catch {}
     this.emitSpan(SPAN.ERROR, attrs, { status: SpanStatusCode.ERROR });
     this.errorCounter?.add(1, { handled: String(handled) });
@@ -820,12 +830,14 @@ export class Scout {
       if (this._sdkErrorFingerprints.has(fingerprint)) return;
       this._sdkErrorFingerprints.add(fingerprint);
     }
-    const truncated = !!(stack && stack.length > MAX_STACK_LEN);
+    const truncated = !!(stack && stack.length > ERROR_STACK_MAX_LEN);
     const attrs: Attributes = {
       [ATTR.ERROR_ID]: uuidv4(),
       [ATTR.ERROR_TYPE]: 'uncaught_error',
       [ATTR.ERROR_MESSAGE]: message,
-      [ATTR.ERROR_STACK_TRACE]: truncated ? stack.slice(0, MAX_STACK_LEN) : stack,
+      [ATTR.ERROR_STACK_TRACE]: truncated
+        ? truncateStack(stack, ERROR_STACK_MAX_LEN)
+        : stack,
       [ATTR.ERROR_WAS_TRUNCATED]: truncated,
       [ATTR.ERROR_HANDLED]: 'false',
       [ATTR.ERROR_HANDLING]: 'unhandled',
@@ -839,7 +851,9 @@ export class Scout {
     if (sdkOrigin) attrs[ATTR.ERROR_CATEGORY] = 'sdk_internal';
     const causes = extractErrorCauses(error);
     if (causes.length > 0) {
-      attrs[ATTR.ERROR_CAUSES_JSON] = JSON.stringify(causes).slice(0, 4000);
+      const encoded = encodeCauses(causes);
+      attrs[ATTR.ERROR_CAUSES_JSON] = encoded.json;
+      if (encoded.truncated) attrs[ATTR.ERROR_CAUSES_TRUNCATED] = true;
     }
     attrs[ATTR.ERROR_FINGERPRINT] = fingerprint;
     this.emitSpan(SPAN.ERROR, attrs, { status: SpanStatusCode.ERROR });
@@ -1178,7 +1192,8 @@ function normalizeError(err: unknown): {
   stack: string;
 } {
   if (err instanceof Error) {
-    return { message: err.message, stack: err.stack ?? '' };
+    // A stack set by hand can be anything; the caps cut it as text.
+    return { message: err.message, stack: String(err.stack ?? '') };
   }
   return { message: String(err), stack: '' };
 }

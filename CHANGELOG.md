@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Error stacks and causes are cut at whole frames, and `error.causes_json`
+  is always valid JSON within its cap.** The caps (8,000 characters for
+  `error.stack_trace`, 2,000 per cause stack, 4,000 for `error.causes_json`,
+  2,000 for `error.handling_stack`) were applied at an exact character
+  count. The last frame was cut mid-line, so it could not be symbolicated,
+  and `error.causes_json` was cut mid-JSON, so the whole cause list failed
+  to parse and none was shown. On iOS, where each frame carries the bundle's
+  full path, that happened after a dozen frames. Cuts now land on the last
+  whole line. An over-long cause chain gives frames priority: when there are
+  frames to make room for, messages are cut to a quarter of the cap; the
+  direct cause keeps as many frames as fit, then as many deeper causes as
+  fit, then their frames; a cause's type is capped too.
+  `error.causes_truncated: true` says something in the causes was cut (a
+  cause stack over its cap, or the chain shortened); it is absent otherwise.
+  Errors under the caps are reported exactly as before, and the error
+  fingerprint (computed from the full stack) is unchanged.
 - **iOS: a crash after a launch that sent an earlier crash report keeps its
   OS, device and memory details.** After sending pending reports, the SDK
   called KSCrash's `deleteAllReports`, which in KSCrash 2.6 also deletes the
