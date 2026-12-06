@@ -7,8 +7,8 @@ protocol ScoutDrainableReportStore {
   func drainReport(_ id: Int64) -> [String: Any]?
   func drainDelete(_ id: Int64)
   /// Deletes the sidecar files of runs that have no report left, keeping the
-  /// current run's; false where the store has no such step (KSCrash < 2.6).
-  func drainCleanupOrphanedRunSidecars() -> Bool
+  /// current run's (a no-op where the store has no such step, KSCrash < 2.6).
+  func drainCleanupOrphanedRunSidecars()
 }
 
 /// Hands each pending KSCrash report on, then deletes exactly the reports it
@@ -19,16 +19,19 @@ protocol ScoutDrainableReportStore {
 /// are removed by KSCrash's orphan cleanup instead, which keeps the current
 /// run's, on every launch: KSCrash runs it only after its own send.
 enum ScoutReportDrain {
-  static func drain(_ store: ScoutDrainableReportStore, handle: ([String: Any]) -> Void) {
+  /// `handle` returns false when the report couldn't be handed on but may be
+  /// later (the write failed): that report stays for the next launch.
+  static func drain(_ store: ScoutDrainableReportStore, handle: ([String: Any]) -> Bool) {
     for id in store.drainReportIDs {
-      autoreleasepool {
-        if let report = store.drainReport(id) {
-          handle(report)
-        }
+      guard let report = store.drainReport(id) else {
+        // Unreadable: deleted, so it isn't retried on every launch.
+        store.drainDelete(id)
+        continue
       }
-      // Unreadable ones too, so they aren't retried on every launch.
-      store.drainDelete(id)
+      if handle(report) {
+        store.drainDelete(id)
+      }
     }
-    _ = store.drainCleanupOrphanedRunSidecars()
+    store.drainCleanupOrphanedRunSidecars()
   }
 }

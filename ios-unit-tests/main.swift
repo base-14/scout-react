@@ -75,7 +75,6 @@ final class FakeStore: ScoutDrainableReportStore {
   var ids: [Int64]
   var reports: [Int64: [String: Any]]
   var calls: [String] = []
-  var canCleanUp = true
   init(_ reports: [Int64: [String: Any]], unreadable: [Int64] = []) {
     self.reports = reports
     self.ids = (Array(reports.keys) + unreadable).sorted()
@@ -83,29 +82,39 @@ final class FakeStore: ScoutDrainableReportStore {
   var drainReportIDs: [Int64] { ids }
   func drainReport(_ id: Int64) -> [String: Any]? { reports[id] }
   func drainDelete(_ id: Int64) { calls.append("delete \(id)") }
-  func drainDeleteAll() { calls.append("deleteAll") }
-  func drainCleanupOrphanedRunSidecars() -> Bool {
-    calls.append("cleanup")
-    return canCleanUp
-  }
+  func drainCleanupOrphanedRunSidecars() { calls.append("cleanup") }
 }
 
+// The store has no delete-all at all: deleting only what was drained is the
+// protocol's guarantee, and the order below is the property that matters.
 let twoReports = FakeStore([1: ["a": 1], 2: ["b": 2]])
 var handled: [[String: Any]] = []
-ScoutReportDrain.drain(twoReports) { handled.append($0) }
+ScoutReportDrain.drain(twoReports) { handled.append($0); return true }
 check(handled.count == 2, "hands every pending report on")
-// The drain's store has no delete-all at all; this guards the fake's wiring.
-check(!twoReports.calls.contains("deleteAll"), "never deletes all reports (that removes the live run's sidecars)")
 check(twoReports.calls == ["delete 1", "delete 2", "cleanup"], "deletes each drained report, then cleans up old runs")
+
+// Each report is deleted only after it was handed on, one by one: a crash
+// mid-drain re-drains only what wasn't handed on yet.
+let ordered = FakeStore([1: ["n": 1], 2: ["n": 2]])
+ScoutReportDrain.drain(ordered) { report in
+  ordered.calls.append("handle \(report["n"] as? Int ?? 0)")
+  return true
+}
+check(ordered.calls == ["handle 1", "delete 1", "handle 2", "delete 2", "cleanup"], "deletes each report right after handing it on")
 
 let withUnreadable = FakeStore([1: ["a": 1]], unreadable: [9])
 var handledUnreadable = 0
-ScoutReportDrain.drain(withUnreadable) { _ in handledUnreadable += 1 }
+ScoutReportDrain.drain(withUnreadable) { _ in handledUnreadable += 1; return true }
 check(handledUnreadable == 1, "skips a report it can't read")
 check(withUnreadable.calls.contains("delete 9"), "still deletes an unreadable report, so it isn't retried every launch")
 
+// Writing the drained report failed (e.g. disk full): keep it for next launch.
+let failedWrite = FakeStore([1: ["a": 1], 2: ["b": 2]])
+ScoutReportDrain.drain(failedWrite) { report in report["a"] == nil }
+check(failedWrite.calls == ["delete 2", "cleanup"], "keeps a report it couldn't hand on, for the next launch")
+
 let empty = FakeStore([:])
-ScoutReportDrain.drain(empty) { _ in }
+ScoutReportDrain.drain(empty) { _ in true }
 check(empty.calls == ["cleanup"], "cleans up old runs' sidecars even with nothing to drain")
 
 if failures > 0 {

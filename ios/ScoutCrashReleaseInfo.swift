@@ -2,13 +2,14 @@ import Foundation
 
 /// The release a KSCrash report was written by, kept in two places. KSCrash
 /// writes the report's `system` section (app version and build included) empty
-/// at crash time and fills it in on the next launch from a per-run sidecar
-/// file; when that file is missing the section stays empty. Seen in testing on
-/// the first crash after installing a new build (not every time); such a report
-/// also lacks the system section's other fields (OS, device, memory). The
-/// `user` section is written by the crashing process itself from in-memory user
-/// info, so the SDK records the running release there too and the reader falls
-/// back to it. In memory only, so it always names the process that crashed.
+/// at crash time and fills it in on the next launch from the crashing run's
+/// sidecar files. Those used to be deleted whenever the session had started by
+/// sending an earlier report (the drain called deleteAllReports; see
+/// ScoutReportDrain), which left the section empty, along with its other fields
+/// (OS, device, memory). The `user` section is written by the crashing process
+/// itself from in-memory user info, so the SDK records the running release
+/// there too, and the reader falls back to it should the sidecars ever be
+/// missing again. In memory only, so it always names the process that crashed.
 /// Without a release the reader counts the crash under the release that
 /// delivers it. Free of KSCrash and UIKit so it can be unit-tested with plain
 /// swiftc (`make test-ios`).
