@@ -117,6 +117,17 @@ let empty = FakeStore([:])
 ScoutReportDrain.drain(empty) { _ in true }
 check(empty.calls == ["cleanup"], "cleans up old runs' sidecars even with nothing to drain")
 
+// --- The drained report's file name ---
+// Named by KSCrash's report id, so a report drained again (the app died
+// between writing it and deleting it from KSCrash) overwrites its file.
+let named = ScoutReportDrain.pendingFileName(reportID: "C394064D-2D85-4BE5-B7C8-C333E17CE2EA")
+check(named == "ks_C394064D-2D85-4BE5-B7C8-C333E17CE2EA.json", "names the file by report id")
+check(ScoutReportDrain.pendingFileName(reportID: "C394064D-2D85-4BE5-B7C8-C333E17CE2EA") == named, "the same report gets the same file")
+check(ScoutReportDrain.pendingFileName(reportID: "../etc/x y") == "ks_etcxy.json", "keeps only letters, digits and dashes")
+let unnamed1 = ScoutReportDrain.pendingFileName(reportID: nil)
+let unnamed2 = ScoutReportDrain.pendingFileName(reportID: "")
+check(unnamed1.hasPrefix("ks_") && unnamed1.hasSuffix(".json") && unnamed1 != unnamed2, "a report without an id gets a unique name")
+
 if failures > 0 {
   print("\(failures) failed")
   exit(1)

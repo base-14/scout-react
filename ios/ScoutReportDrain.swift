@@ -34,4 +34,18 @@ enum ScoutReportDrain {
     }
     store.drainCleanupOrphanedRunSidecars()
   }
+
+  /// The pending file a drained report is written to: named by KSCrash's
+  /// report id where there is one, so a report drained a second time (the app
+  /// died between writing it and deleting it from KSCrash) overwrites its own
+  /// file instead of being sent twice. Only letters, digits and dashes are kept.
+  static func pendingFileName(reportID: String?) -> String {
+    let safe = String((reportID ?? "").unicodeScalars.filter {
+      CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "-"
+    }.map(Character.init))
+    let name = safe.isEmpty
+      ? String(format: "%@_%.0f", UUID().uuidString, Date().timeIntervalSince1970 * 1000)
+      : safe
+    return "ks_\(name).json"
+  }
 }

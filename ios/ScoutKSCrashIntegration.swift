@@ -436,13 +436,10 @@ enum ScoutKSCrashIntegration {
     guard let data = try? JSONSerialization.data(withJSONObject: report, options: []) else {
       return true
     }
-    let filename = String(
-      format: "ks_%@_%.0f.json",
-      UUID().uuidString,
-      Date().timeIntervalSince1970 * 1000
-    )
+    let filename = ScoutReportDrain.pendingFileName(reportID: report["crash.report_id"] as? String)
     let url = dir.appendingPathComponent(filename)
-    return (try? data.write(to: url)) != nil
+    // Atomic: a write that fails partway leaves no truncated file behind.
+    return (try? data.write(to: url, options: .atomic)) != nil
   }
 }
 
@@ -473,7 +470,9 @@ extension CrashReportStore: ScoutDrainableReportStore {
   }
 
   // Sidecars on disk but no cleanup method: a KSCrash that renamed it, whose
-  // old runs' sidecars would now pile up. Said once per launch.
+  // old runs' sidecars would now pile up. Said once per launch. Best effort:
+  // the path is KSCrash's default install path, rebuilt here; with a custom
+  // install path (or a wrong guess) the warning just stays silent.
   private func warnIfRunSidecarsWithoutCleanup() {
     guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
           let name = Bundle.main.infoDictionary?["CFBundleName"] as? String

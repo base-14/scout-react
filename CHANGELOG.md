@@ -21,18 +21,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run's, on every launch, off the launch path (KSCrash 2.6+; earlier
   versions have no sidecars).
 - **iOS: a crash report keeps the release that crashed even without its
-  system section.** KSCrash fills a report's `system` section, which names
-  the app version and build, in on the next launch from the crashing run's
-  sidecar files. Those were deleted whenever the session had started by
-  sending an earlier report (fixed above), so the crash was counted under
-  the release that delivered it. The running release is now also recorded in
-  KSCrash's user info (written by the crashing process itself) before
-  KSCrash installs, and a report without a system section takes
-  `crash.app_version`, `crash.application_version` and
-  `crash.application_build_version` from there, as a backstop. The keys stay
-  out of `crash.user_info_json`. `crash.release_source` (`system` or
-  `user_info`) says where a report's release came from; `user_info` should
-  now be rare.
+  system section.** KSCrash fills in a report's `system` section (app
+  version and build) on the next launch from the crashing run's sidecar
+  files. Those were deleted whenever the session had started by sending an
+  earlier report (fixed above), so the crash was counted under the release
+  that delivered it. The running release is now also recorded in KSCrash's
+  user info (written by the crashing process itself) before KSCrash
+  installs, and a report without a system section takes `crash.app_version`,
+  `crash.application_version` and `crash.application_build_version` from
+  there, as a backstop. The keys stay out of `crash.user_info_json`.
+  `crash.release_source` (`system` or `user_info`) says where a report's
+  release came from; `user_info` should now be rare.
 - **React Native: fatal JS errors now reach Scout.** React Native ends the app
   right after a fatal error, so the `error` span (the only report with the
   Hermes stack and `scout.ota.id`) and every span still queued for export were
