@@ -53,14 +53,16 @@ enum ScoutKSCrashIntegration {
     config.addConsoleLogToReport = false
     config.printPreviousLogOnStartup = false
     config.enableSwapCxaThrow = true
+    // The release again, in user info, before install so no crash goes out
+    // without it: a report can arrive without its system section (see
+    // ScoutCrashReleaseInfo). userInfo is held in memory and install keeps it
+    // (the configuration sets none).
+    for (key, value) in ScoutCrashReleaseInfo.userInfo(fromBundleInfo: Bundle.main.infoDictionary) {
+      mergeUserInfo(key, value)
+    }
     do {
       try crash.install(with: config)
       installed = true
-      // The release again, in user info: a report can arrive without its
-      // system section (see ScoutCrashReleaseInfo).
-      for (key, value) in ScoutCrashReleaseInfo.userInfo(fromBundleInfo: Bundle.main.infoDictionary) {
-        mergeUserInfo(key, value)
-      }
     } catch {
       NSLog("[scout-react] KSCrash install failed: \(error)")
     }

@@ -3,7 +3,7 @@
 import Foundation
 
 var failures = 0
-func check(_ condition: Bool, _ name: String, file: StaticString = #file, line: UInt = #line) {
+func check(_ condition: Bool, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
   if condition {
     print("ok   \(name)")
   } else {
@@ -50,6 +50,11 @@ var blank: [String: Any] = [:]
 ScoutCrashReleaseInfo.applyFallback(
   user: [ScoutCrashReleaseInfo.versionKey: "", ScoutCrashReleaseInfo.buildKey: "77"], to: &blank)
 check(blank.isEmpty, "ignores a blank recorded version")
+
+// Trimmed like the JS reader's trim(): newlines too.
+let padded = ScoutCrashReleaseInfo.userInfo(fromBundleInfo: ["CFBundleShortVersionString": "1.4.0\n", "CFBundleVersion": " 77\n"])
+check(padded[ScoutCrashReleaseInfo.versionKey] as? String == "1.4.0", "trims a trailing newline from the version")
+check(padded[ScoutCrashReleaseInfo.buildKey] as? String == "77", "trims spaces and newlines from the build")
 
 // Bookkeeping keys stay out of crash.user_info_json.
 check(ScoutCrashReleaseInfo.internalKeys.contains(ScoutCrashReleaseInfo.versionKey), "version key is internal")
