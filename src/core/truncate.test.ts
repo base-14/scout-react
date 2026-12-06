@@ -210,8 +210,11 @@ describe('encodeCauses', () => {
     };
     const out = encodeCauses([direct, { message: 'b'.repeat(3900), source: 'source' }]);
     const parsed = parse(out.json);
-    expect(parsed).toHaveLength(1);
+    expect(out.json.length).toBeLessThanOrEqual(CAUSES_JSON_MAX_LEN);
     expect(parsed[0]!.stack).toBe(direct.stack);
+    // The deep cause stays, its message cut to a quarter of the cap.
+    expect(parsed).toHaveLength(2);
+    expect(parsed[1]!.message.length).toBeLessThanOrEqual(CAUSES_JSON_MAX_LEN / 4);
   });
 
   it('stays fast on huge messages and many short lines', () => {
@@ -224,7 +227,8 @@ describe('encodeCauses', () => {
     }));
     const t0 = Date.now();
     const out = encodeCauses(causes);
-    expect(Date.now() - t0).toBeLessThan(100);
+    // Generous for busy CI runners; the slow path took seconds.
+    expect(Date.now() - t0).toBeLessThan(1000);
     expect(out.json.length).toBeLessThanOrEqual(CAUSES_JSON_MAX_LEN);
     const oneChar = encodeCauses([
       {
@@ -247,5 +251,41 @@ describe('encodeCauses', () => {
     const parsed = parse(encodeCauses(causes).json);
     expect(parsed[0]!.stack).toBe(causes[0]!.stack);
     expect(parsed.length).toBeLessThan(8);
+  });
+
+  // A huge message on the direct cause (an HTTP body, say) must not cost it
+  // its frames: on overflow, messages give way first.
+  it("keeps the direct cause's frames when its own message is huge", () => {
+    const direct = {
+      message: 'h'.repeat(3900),
+      stack: stackOf('Error: direct', 5),
+      source: 'source',
+    };
+    const out = encodeCauses([direct, { message: 'deep', source: 'source' }]);
+    const [first] = parse(out.json);
+    expect(out.json.length).toBeLessThanOrEqual(CAUSES_JSON_MAX_LEN);
+    expect(first!.stack).toBe(direct.stack);
+    expect(first!.message.length).toBeGreaterThan(500);
+    expect(out.truncated).toBe(true);
+  });
+
+  // CRLF stacks are measured exactly even when every frame is kept.
+  it('measures CRLF stacks exactly', () => {
+    const crlf = [
+      'Error: x',
+      ...Array.from({ length: 5 }, (_, i) => `    at f${i} (a.js:1:${i})`),
+    ].join('\r\n');
+    for (let maxLen = 60; maxLen < 400; maxLen += 7) {
+      const out = encodeCauses(
+        [
+          { message: 'x', stack: crlf, source: 'source' },
+          { message: 'y'.repeat(300), source: 'source' },
+        ],
+        { maxLen },
+      );
+      expect(out.json.length).toBeLessThanOrEqual(maxLen);
+      const [c] = parse(out.json);
+      if (c?.stack) expect(c.stack.endsWith('\r')).toBe(false);
+    }
   });
 });

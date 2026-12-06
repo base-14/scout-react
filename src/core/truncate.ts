@@ -64,19 +64,22 @@ interface SplitCause {
 /**
  * `error.causes_json` for `causes`: valid JSON of at most `maxLen` characters
  * (escapes included; `[]` when not even one bare cause fits, for a tiny
- * `maxLen`, which must be at least 2, the length of `[]`). Causes that fit come out exactly as `JSON.stringify(causes)`.
+ * `maxLen`, which must be at least 2, the length of `[]`). Causes that fit
+ * come out exactly as `JSON.stringify(causes)`.
  *
  * Each field is first held to what could ever fit: a cause's stack is cut at
  * whole lines to `stackMaxLen`, its type to `CAUSE_TYPE_MAX_LEN`, its message
- * to `maxLen`. Over the cap, the direct cause matters most (its frames are
- * what symbolication needs): it keeps as many frames as fit; then as many
- * deeper causes as fit with their stack cut to its first line, dropping the
- * rest from the end; then the room left goes to their frames, shallowest
- * cause first. When even the direct cause's first stack line doesn't fit,
- * its stack goes and its message is cut to the longest that fits. Encoded
- * line lengths are measured once, so this costs a few encodings, not one per
- * frame.
- * `truncated` says whether anything was cut.
+ * to `maxLen`. Over the cap, frames are what symbolication needs, and the
+ * direct cause's matter most: when there are frames, every message is cut to a
+ * quarter of the cap (an HTTP body in a message must not cost the frames);
+ * then the direct cause
+ * keeps as many frames as fit; then as many deeper causes as fit with their
+ * stack cut to its first line, dropping the rest from the end; then the room
+ * left goes to their frames, shallowest cause first. When even the direct
+ * cause's first stack line doesn't fit, its stack goes and its message is cut
+ * to the longest that fits. Encoded line lengths are measured once, so this
+ * costs a few encodings, not one per frame. `truncated` says whether anything
+ * was cut.
  */
 export function encodeCauses(
   causes: ErrorCause[],
@@ -104,23 +107,30 @@ export function encodeCauses(
   const whole = JSON.stringify(capped);
   if (whole.length <= maxLen) return { json: whole, truncated };
 
-  const split: SplitCause[] = capped.map((cause) => {
+  // Over the cap: messages give way to frames first. Stacks are split on LF
+  // (CRLF made LF), so each frame's encoded cost is exactly what it adds.
+  // Only when there are frames to make room for.
+  const hasFrames = capped.some((c) => c.stack !== undefined && c.stack.includes('\n'));
+  const messageShare = hasFrames ? Math.floor(maxLen / 4) : maxLen;
+  const split: SplitCause[] = capped.map((c) => {
+    const cause = { ...c };
+    if (cause.message.length > messageShare)
+      cause.message = cutChars(cause.message, messageShare);
     if (cause.stack === undefined) return { cause, frames: [] };
-    const [head = '', ...rest] = cause.stack.split('\n');
+    const [head = '', ...rest] = cause.stack.replace(/\r\n/g, '\n').split('\n');
     return {
       cause,
       head,
       frames: rest.map((text) => ({ text, cost: encodedLen(`\n${text}`) })),
     };
   });
-  const withFrames = (sc: SplitCause, keep: number): ErrorCause => {
-    if (sc.head === undefined) return sc.cause;
-    const stack = [sc.head, ...sc.frames.slice(0, keep).map((f) => f.text)].join('\n');
-    return {
-      ...sc.cause,
-      stack: keep < sc.frames.length ? stack.replace(/\r$/, '') : stack,
-    };
-  };
+  const withFrames = (sc: SplitCause, keep: number): ErrorCause =>
+    sc.head === undefined
+      ? sc.cause
+      : {
+          ...sc.cause,
+          stack: [sc.head, ...sc.frames.slice(0, keep).map((f) => f.text)].join('\n'),
+        };
   const minLen = split.map((sc) => JSON.stringify(withFrames(sc, 0)).length);
 
   // The direct cause first, with as many frames as fit; then as many deeper
