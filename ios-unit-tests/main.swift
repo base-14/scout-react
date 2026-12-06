@@ -67,6 +67,47 @@ check(padded[ScoutCrashReleaseInfo.buildKey] as? String == "77", "trims spaces a
 check(ScoutCrashReleaseInfo.internalKeys.contains(ScoutCrashReleaseInfo.versionKey), "version key is internal")
 check(ScoutCrashReleaseInfo.internalKeys.contains(ScoutCrashReleaseInfo.buildKey), "build key is internal")
 
+// --- Draining KSCrash reports ---
+// KSCrash 2.6's deleteAllReports also deletes the current run's sidecar files
+// (OS, device, memory, app state), so a later crash in this process arrives
+// without its system section. The drain deletes only what it read.
+final class FakeStore: ScoutDrainableReportStore {
+  var ids: [Int64]
+  var reports: [Int64: [String: Any]]
+  var calls: [String] = []
+  var canCleanUp = true
+  init(_ reports: [Int64: [String: Any]], unreadable: [Int64] = []) {
+    self.reports = reports
+    self.ids = (Array(reports.keys) + unreadable).sorted()
+  }
+  var drainReportIDs: [Int64] { ids }
+  func drainReport(_ id: Int64) -> [String: Any]? { reports[id] }
+  func drainDelete(_ id: Int64) { calls.append("delete \(id)") }
+  func drainDeleteAll() { calls.append("deleteAll") }
+  func drainCleanupOrphanedRunSidecars() -> Bool {
+    calls.append("cleanup")
+    return canCleanUp
+  }
+}
+
+let twoReports = FakeStore([1: ["a": 1], 2: ["b": 2]])
+var handled: [[String: Any]] = []
+ScoutReportDrain.drain(twoReports) { handled.append($0) }
+check(handled.count == 2, "hands every pending report on")
+// The drain's store has no delete-all at all; this guards the fake's wiring.
+check(!twoReports.calls.contains("deleteAll"), "never deletes all reports (that removes the live run's sidecars)")
+check(twoReports.calls == ["delete 1", "delete 2", "cleanup"], "deletes each drained report, then cleans up old runs")
+
+let withUnreadable = FakeStore([1: ["a": 1]], unreadable: [9])
+var handledUnreadable = 0
+ScoutReportDrain.drain(withUnreadable) { _ in handledUnreadable += 1 }
+check(handledUnreadable == 1, "skips a report it can't read")
+check(withUnreadable.calls.contains("delete 9"), "still deletes an unreadable report, so it isn't retried every launch")
+
+let empty = FakeStore([:])
+ScoutReportDrain.drain(empty) { _ in }
+check(empty.calls == ["cleanup"], "cleans up old runs' sidecars even with nothing to drain")
+
 if failures > 0 {
   print("\(failures) failed")
   exit(1)

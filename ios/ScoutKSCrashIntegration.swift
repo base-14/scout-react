@@ -77,18 +77,11 @@ enum ScoutKSCrashIntegration {
   
   static func drainPendingReports(into dir: URL) {
     guard let store = KSCrash.shared.reportStore else { return }
-    let ids = store.reportIDs
-    guard !ids.isEmpty else { return }
-    for id in ids {
-      autoreleasepool {
-        if let report = store.report(for: id.int64Value) {
-          let flat = flatten(report: report.value)
-          persist(flat, into: dir)
-        }
-      }
+    ScoutReportDrain.drain(store) { report in
+      persist(flatten(report: report), into: dir)
     }
-    store.deleteAllReports()
   }
+
 
   
 
@@ -447,5 +440,26 @@ enum ScoutKSCrashIntegration {
     )
     let url = dir.appendingPathComponent(filename)
     try? data.write(to: url)
+  }
+}
+
+extension CrashReportStore: ScoutDrainableReportStore {
+  var drainReportIDs: [Int64] { reportIDs.map(\.int64Value) }
+
+  func drainReport(_ id: Int64) -> [String: Any]? {
+    report(for: id)?.value
+  }
+
+  func drainDelete(_ id: Int64) {
+    deleteReport(with: id)
+  }
+
+  // cleanupOrphanedRunSidecars is new in KSCrash 2.6 (with the sidecars it
+  // removes); the podspec allows any 2.x, so it is looked up at run time.
+  func drainCleanupOrphanedRunSidecars() -> Bool {
+    let cleanup = NSSelectorFromString("cleanupOrphanedRunSidecars")
+    guard responds(to: cleanup) else { return false }
+    _ = perform(cleanup)
+    return true
   }
 }

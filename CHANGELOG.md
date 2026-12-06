@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **iOS: a crash after a launch that sent an earlier crash report keeps its
+  OS, device and memory details.** After sending pending reports, the SDK
+  called KSCrash's `deleteAllReports`, which in KSCrash 2.6 also deletes the
+  running process's sidecar files: the `system` section (OS and app version,
+  device, memory), app memory and app state that KSCrash fills into a report
+  when it is read. Any later crash in that session arrived without them; in a
+  crash loop, every crash after the first. The SDK now deletes only the
+  reports it sent, and runs KSCrash's cleanup of old runs' sidecar files,
+  which keeps the current run's, on every launch (KSCrash 2.6+; earlier
+  versions have no sidecars).
+
 - **iOS: a crash report keeps the release that crashed even without its
   system section.** KSCrash's `system` section names the app version and
   build, but KSCrash fills it in on the next launch from a separate per-run
