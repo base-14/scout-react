@@ -48,3 +48,5 @@ ios/Pods/
 ios/*.xcworkspace/
 *.xcuserdata/
 
+# make test-ios output
+/build/

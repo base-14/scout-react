@@ -1,4 +1,4 @@
-.PHONY: help install build typecheck test test-watch test-coverage test-android \
+.PHONY: help install build typecheck test test-watch test-coverage test-android test-ios \
         lint lint-fix fmt fmt-check check-compat check-exports clean audit ci all
 
 NODE_BIN := node_modules/.bin
@@ -28,6 +28,11 @@ test-coverage: ## Run unit tests with coverage report
 
 test-android: ## Run the Kotlin unit tests (needs only a JDK 17+; the wrapper fetches Gradle)
 	cd android/unit-tests && ./gradlew test --console=plain
+
+test-ios: ## Run the iOS unit tests (KSCrash-free code; needs only swiftc)
+	mkdir -p build/ios-unit-tests
+	swiftc ios/ScoutCrashReleaseInfo.swift ios-unit-tests/main.swift -o build/ios-unit-tests/run
+	build/ios-unit-tests/run
 
 lint: ## Run eslint
 	$(NODE_BIN)/eslint src

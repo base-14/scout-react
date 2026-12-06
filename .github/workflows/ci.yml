@@ -74,3 +74,15 @@ jobs:
       - name: kotlin unit tests
         run: ./gradlew test --console=plain
         working-directory: android/unit-tests
+
+  ios-unit-tests:
+    name: ios unit tests (swift)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The iOS module needs Xcode, KSCrash and Expo to build, so this compiles
+      # only its KSCrash-free logic with plain swiftc (on the runner's Swift).
+      - name: swift unit tests
+        run: make test-ios

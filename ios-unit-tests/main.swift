@@ -1,0 +1,62 @@
+// Unit tests for the KSCrash-free parts of the iOS crash module, compiled
+// with plain swiftc (no Xcode project, no KSCrash): `make test-ios`.
+import Foundation
+
+var failures = 0
+func check(_ condition: Bool, _ name: String, file: StaticString = #file, line: UInt = #line) {
+  if condition {
+    print("ok   \(name)")
+  } else {
+    failures += 1
+    print("FAIL \(name) (\(file):\(line))")
+  }
+}
+
+// The running release, recorded in KSCrash's user info at install.
+let info: [String: Any] = ["CFBundleShortVersionString": "1.4.0", "CFBundleVersion": "77"]
+let recorded = ScoutCrashReleaseInfo.userInfo(fromBundleInfo: info)
+check(recorded[ScoutCrashReleaseInfo.versionKey] as? String == "1.4.0", "records the version")
+check(recorded[ScoutCrashReleaseInfo.buildKey] as? String == "77", "records the build")
+check(ScoutCrashReleaseInfo.userInfo(fromBundleInfo: nil).isEmpty, "records nothing without an Info.plist")
+check(
+  ScoutCrashReleaseInfo.userInfo(fromBundleInfo: ["CFBundleShortVersionString": " ", "CFBundleVersion": "77"]).isEmpty,
+  "records nothing unless both version and build are known")
+
+// A report without its `system` section takes the release from user info.
+var missing: [String: Any] = ["crash.type": "kscrash"]
+ScoutCrashReleaseInfo.applyFallback(user: recorded, to: &missing)
+check(missing["crash.app_version"] as? String == "1.4.0", "fills crash.app_version")
+check(missing["crash.application_version"] as? String == "1.4.0", "fills crash.application_version")
+check(missing["crash.application_build_version"] as? String == "77", "fills crash.application_build_version")
+
+// The system section, written by the crashing process, wins.
+var present: [String: Any] = [
+  "crash.app_version": "1.3.0", "crash.application_version": "1.3.0", "crash.application_build_version": "70",
+]
+ScoutCrashReleaseInfo.applyFallback(user: recorded, to: &present)
+check(present["crash.app_version"] as? String == "1.3.0", "keeps the system section's version")
+check(present["crash.application_build_version"] as? String == "70", "keeps the system section's build")
+
+// A half-known release is no release (the reader needs both).
+var halfSystem: [String: Any] = ["crash.app_version": "1.3.0"]
+ScoutCrashReleaseInfo.applyFallback(user: recorded, to: &halfSystem)
+check(halfSystem["crash.application_build_version"] == nil, "doesn't mix a system version with a user-info build")
+
+var noUserRelease: [String: Any] = [:]
+ScoutCrashReleaseInfo.applyFallback(user: ["scout.session_id": "s"], to: &noUserRelease)
+check(noUserRelease.isEmpty, "leaves a report alone when user info has no release")
+
+var blank: [String: Any] = [:]
+ScoutCrashReleaseInfo.applyFallback(
+  user: [ScoutCrashReleaseInfo.versionKey: "", ScoutCrashReleaseInfo.buildKey: "77"], to: &blank)
+check(blank.isEmpty, "ignores a blank recorded version")
+
+// Bookkeeping keys stay out of crash.user_info_json.
+check(ScoutCrashReleaseInfo.internalKeys.contains(ScoutCrashReleaseInfo.versionKey), "version key is internal")
+check(ScoutCrashReleaseInfo.internalKeys.contains(ScoutCrashReleaseInfo.buildKey), "build key is internal")
+
+if failures > 0 {
+  print("\(failures) failed")
+  exit(1)
+}
+print("all passed")

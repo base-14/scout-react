@@ -56,6 +56,11 @@ enum ScoutKSCrashIntegration {
     do {
       try crash.install(with: config)
       installed = true
+      // The release again, in user info: a report can arrive without its
+      // system section (see ScoutCrashReleaseInfo).
+      for (key, value) in ScoutCrashReleaseInfo.userInfo(fromBundleInfo: Bundle.main.infoDictionary) {
+        mergeUserInfo(key, value)
+      }
     } catch {
       NSLog("[scout-react] KSCrash install failed: \(error)")
     }
@@ -324,7 +329,9 @@ enum ScoutKSCrashIntegration {
       if let sstart = resolved["scout.session_started_at"] as? String, !sstart.isEmpty {
         out["crash.session_started_at"] = sstart
       }
-      let internalKeys: Set<String> = ["scout.breadcrumbs", "scout.session_id", "scout.session_started_at"]
+      ScoutCrashReleaseInfo.applyFallback(user: resolved, to: &out)
+      let internalKeys: Set<String> = Set(["scout.breadcrumbs", "scout.session_id", "scout.session_started_at"])
+        .union(ScoutCrashReleaseInfo.internalKeys)
       let extras = resolved.filter { !internalKeys.contains($0.key) }
       if !extras.isEmpty,
          let data = try? JSONSerialization.data(withJSONObject: extras, options: []),

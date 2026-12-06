@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **iOS: a crash report keeps the release that crashed even without its
+  system section.** KSCrash's `system` section is where a report names its
+  app version and build; one report in device testing arrived without it, so
+  its crash was counted under the release that delivered it. The running
+  release is now also recorded in KSCrash's user info at install, and a report
+  without a system section takes `crash.app_version` /
+  `crash.application_build_version` from there. The keys stay out of
+  `crash.user_info_json`.
 - **React Native: fatal JS errors now reach Scout.** React Native ends the app
   right after a fatal error, so the `error` span (the only report with the
   Hermes stack and `scout.ota.id`) and every span still queued for export were
