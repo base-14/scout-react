@@ -329,26 +329,24 @@ enum ScoutKSCrashIntegration {
       }
     }
 
-    // Resolved once: the release fallback below reads it too.
+    // Resolved once: the release fallback below reads it too. A report without
+    // a user section gives an empty dictionary, which sets nothing here.
     let userInfo = (report["user"] as? [String: Any]).map(resolveUserInfo) ?? [:]
-    if report["user"] is [String: Any] {
-      let resolved = userInfo
-      if let crumbs = resolved["scout.breadcrumbs"] as? String, !crumbs.isEmpty {
-        out["crash.breadcrumbs"] = crumbs
-      }
-      if let sid = resolved["scout.session_id"] as? String, !sid.isEmpty {
-        out["crash.previous_session_id"] = sid
-      }
-      if let sstart = resolved["scout.session_started_at"] as? String, !sstart.isEmpty {
-        out["crash.session_started_at"] = sstart
-      }
-      let extras = resolved.filter { !internalUserInfoKeys.contains($0.key) }
-      if !extras.isEmpty,
-         let data = try? JSONSerialization.data(withJSONObject: extras, options: []),
-         let s = String(data: data, encoding: .utf8)
-      {
-        out["crash.user_info_json"] = s
-      }
+    if let crumbs = userInfo["scout.breadcrumbs"] as? String, !crumbs.isEmpty {
+      out["crash.breadcrumbs"] = crumbs
+    }
+    if let sid = userInfo["scout.session_id"] as? String, !sid.isEmpty {
+      out["crash.previous_session_id"] = sid
+    }
+    if let sstart = userInfo["scout.session_started_at"] as? String, !sstart.isEmpty {
+      out["crash.session_started_at"] = sstart
+    }
+    let extras = userInfo.filter { !internalUserInfoKeys.contains($0.key) }
+    if !extras.isEmpty,
+       let data = try? JSONSerialization.data(withJSONObject: extras, options: []),
+       let s = String(data: data, encoding: .utf8)
+    {
+      out["crash.user_info_json"] = s
     }
 
     // After the system section: its release wins, and either way the report
