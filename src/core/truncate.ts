@@ -64,7 +64,7 @@ interface SplitCause {
 /**
  * `error.causes_json` for `causes`: valid JSON of at most `maxLen` characters
  * (escapes included; `[]` when not even one bare cause fits, for a tiny
- * `maxLen`). Causes that fit come out exactly as `JSON.stringify(causes)`.
+ * `maxLen`, which must be at least 2, the length of `[]`). Causes that fit come out exactly as `JSON.stringify(causes)`.
  *
  * Each field is first held to what could ever fit: a cause's stack is cut at
  * whole lines to `stackMaxLen`, its type to `CAUSE_TYPE_MAX_LEN`, its message
