@@ -9,19 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **iOS: a crash after a launch that sent an earlier crash report keeps its
+  OS, device and memory details.** After sending pending reports, the SDK
+  called KSCrash's `deleteAllReports`, which in KSCrash 2.6 also deletes the
+  running process's sidecar files: the `system` section (OS and app version,
+  device, memory), app memory and app state that KSCrash fills into a report
+  when it is read. Any later crash in that session arrived without them; in
+  a crash loop, every crash after the first. The SDK now deletes only the
+  reports it drained (keeping one it couldn't write, for the next launch), and
+  runs KSCrash's cleanup of old runs' sidecar files, which keeps the current
+  run's, on every launch, off the launch path (KSCrash 2.6+; earlier
+  versions have no sidecars).
 - **iOS: a crash report keeps the release that crashed even without its
-  system section.** KSCrash's `system` section names the app version and
-  build, but KSCrash fills it in on the next launch from a separate per-run
-  file, and when that file is missing the section stays empty; in simulator
-  testing this happened on the first crash after installing a new build (not
-  every time), so the crash was counted under the release that delivered it.
-  The running release is now also recorded in KSCrash's user info (written
-  by the crashing process itself) before KSCrash installs, and a report
-  without a system section takes `crash.app_version`,
+  system section.** KSCrash fills in a report's `system` section (app
+  version and build) on the next launch from the crashing run's sidecar
+  files. Those were deleted whenever the session had started by sending an
+  earlier report (fixed above), so the crash was counted under the release
+  that delivered it. The running release is now also recorded in KSCrash's
+  user info (written by the crashing process itself) before KSCrash
+  installs, and a report without a system section takes `crash.app_version`,
   `crash.application_version` and `crash.application_build_version` from
-  there (the section's other fields, such as OS and device, stay missing).
-  The keys stay out of `crash.user_info_json`. `crash.release_source`
-  (`system` or `user_info`) says where a report's release came from.
+  there, as a backstop. The keys stay out of `crash.user_info_json`.
+  `crash.release_source` (`system` or `user_info`) says where a report's
+  release came from; `user_info` should now be rare.
 - **React Native: fatal JS errors now reach Scout.** React Native ends the app
   right after a fatal error, so the `error` span (the only report with the
   Hermes stack and `scout.ota.id`) and every span still queued for export were

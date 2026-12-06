@@ -67,6 +67,67 @@ check(padded[ScoutCrashReleaseInfo.buildKey] as? String == "77", "trims spaces a
 check(ScoutCrashReleaseInfo.internalKeys.contains(ScoutCrashReleaseInfo.versionKey), "version key is internal")
 check(ScoutCrashReleaseInfo.internalKeys.contains(ScoutCrashReleaseInfo.buildKey), "build key is internal")
 
+// --- Draining KSCrash reports ---
+// KSCrash 2.6's deleteAllReports also deletes the current run's sidecar files
+// (OS, device, memory, app state), so a later crash in this process arrives
+// without its system section. The drain deletes only what it read.
+final class FakeStore: ScoutDrainableReportStore {
+  var ids: [Int64]
+  var reports: [Int64: [String: Any]]
+  var calls: [String] = []
+  init(_ reports: [Int64: [String: Any]], unreadable: [Int64] = []) {
+    self.reports = reports
+    self.ids = (Array(reports.keys) + unreadable).sorted()
+  }
+  var drainReportIDs: [Int64] { ids }
+  func drainReport(_ id: Int64) -> [String: Any]? { reports[id] }
+  func drainDelete(_ id: Int64) { calls.append("delete \(id)") }
+  func drainCleanupOrphanedRunSidecars() { calls.append("cleanup") }
+}
+
+// The store has no delete-all at all: deleting only what was drained is the
+// protocol's guarantee, and the order below is the property that matters.
+let twoReports = FakeStore([1: ["a": 1], 2: ["b": 2]])
+var handled: [[String: Any]] = []
+ScoutReportDrain.drain(twoReports) { handled.append($0); return true }
+check(handled.count == 2, "hands every pending report on")
+check(twoReports.calls == ["delete 1", "delete 2", "cleanup"], "deletes each drained report, then cleans up old runs")
+
+// Each report is deleted only after it was handed on, one by one: a crash
+// mid-drain re-drains only what wasn't handed on yet.
+let ordered = FakeStore([1: ["n": 1], 2: ["n": 2]])
+ScoutReportDrain.drain(ordered) { report in
+  ordered.calls.append("handle \(report["n"] as? Int ?? 0)")
+  return true
+}
+check(ordered.calls == ["handle 1", "delete 1", "handle 2", "delete 2", "cleanup"], "deletes each report right after handing it on")
+
+let withUnreadable = FakeStore([1: ["a": 1]], unreadable: [9])
+var handledUnreadable = 0
+ScoutReportDrain.drain(withUnreadable) { _ in handledUnreadable += 1; return true }
+check(handledUnreadable == 1, "skips a report it can't read")
+check(withUnreadable.calls.contains("delete 9"), "still deletes an unreadable report, so it isn't retried every launch")
+
+// Writing the drained report failed (e.g. disk full): keep it for next launch.
+let failedWrite = FakeStore([1: ["a": 1], 2: ["b": 2]])
+ScoutReportDrain.drain(failedWrite) { report in report["a"] == nil }
+check(failedWrite.calls == ["delete 2", "cleanup"], "keeps a report it couldn't hand on, for the next launch")
+
+let empty = FakeStore([:])
+ScoutReportDrain.drain(empty) { _ in true }
+check(empty.calls == ["cleanup"], "cleans up old runs' sidecars even with nothing to drain")
+
+// --- The drained report's file name ---
+// Named by KSCrash's report id, so a report drained again (the app died
+// between writing it and deleting it from KSCrash) overwrites its file.
+let named = ScoutReportDrain.pendingFileName(reportID: "C394064D-2D85-4BE5-B7C8-C333E17CE2EA")
+check(named == "ks_C394064D-2D85-4BE5-B7C8-C333E17CE2EA.json", "names the file by report id")
+check(ScoutReportDrain.pendingFileName(reportID: "C394064D-2D85-4BE5-B7C8-C333E17CE2EA") == named, "the same report gets the same file")
+check(ScoutReportDrain.pendingFileName(reportID: "../etc/x y") == "ks_etcxy.json", "keeps only letters, digits and dashes")
+let unnamed1 = ScoutReportDrain.pendingFileName(reportID: nil)
+let unnamed2 = ScoutReportDrain.pendingFileName(reportID: "")
+check(unnamed1.hasPrefix("ks_") && unnamed1.hasSuffix(".json") && unnamed1 != unnamed2, "a report without an id gets a unique name")
+
 if failures > 0 {
   print("\(failures) failed")
   exit(1)
