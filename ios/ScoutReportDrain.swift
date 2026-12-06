@@ -41,7 +41,7 @@ enum ScoutReportDrain {
   /// file instead of being sent twice. Only letters, digits and dashes are kept.
   static func pendingFileName(reportID: String?) -> String {
     let safe = String((reportID ?? "").unicodeScalars.filter {
-      CharacterSet.alphanumerics.contains($0) && $0.isASCII || $0 == "-"
+      (CharacterSet.alphanumerics.contains($0) && $0.isASCII) || $0 == "-"
     }.map(Character.init))
     let name = safe.isEmpty
       ? String(format: "%@_%.0f", UUID().uuidString, Date().timeIntervalSince1970 * 1000)
