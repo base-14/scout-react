@@ -7,6 +7,9 @@ enum ScoutKSCrashIntegration {
   private static var userInfoLock = NSLock()
   private static var userInfoState: [String: Any] = [:]
 
+  // KSCrash keeps one user-info dictionary, so every merge writes all of it.
+  // A host app that sets KSCrash.shared.userInfo itself replaces it, dropping
+  // the release, breadcrumbs and session until the SDK's next write.
   private static func mergeUserInfo(_ key: String, _ value: Any) {
     userInfoLock.lock()
     userInfoState[key] = value
@@ -92,6 +95,11 @@ enum ScoutKSCrashIntegration {
   
   
   
+  /// The SDK's own user-info keys, kept out of crash.user_info_json.
+  private static let internalUserInfoKeys: Set<String> =
+    Set(["scout.breadcrumbs", "scout.session_id", "scout.session_started_at"])
+      .union(ScoutCrashReleaseInfo.internalKeys)
+
   private static func flatten(report: [String: Any]) -> [String: Any] {
     var out: [String: Any] = [:]
     out["crash.type"] = "kscrash"
@@ -331,10 +339,7 @@ enum ScoutKSCrashIntegration {
       if let sstart = resolved["scout.session_started_at"] as? String, !sstart.isEmpty {
         out["crash.session_started_at"] = sstart
       }
-      ScoutCrashReleaseInfo.applyFallback(user: resolved, to: &out)
-      let internalKeys: Set<String> = Set(["scout.breadcrumbs", "scout.session_id", "scout.session_started_at"])
-        .union(ScoutCrashReleaseInfo.internalKeys)
-      let extras = resolved.filter { !internalKeys.contains($0.key) }
+      let extras = resolved.filter { !internalUserInfoKeys.contains($0.key) }
       if !extras.isEmpty,
          let data = try? JSONSerialization.data(withJSONObject: extras, options: []),
          let s = String(data: data, encoding: .utf8)
@@ -342,6 +347,11 @@ enum ScoutKSCrashIntegration {
         out["crash.user_info_json"] = s
       }
     }
+
+    // After the system section: its release wins, and either way the report
+    // says where its release came from.
+    let userInfo = (report["user"] as? [String: Any]).map(resolveUserInfo) ?? [:]
+    ScoutCrashReleaseInfo.applyFallback(user: userInfo, to: &out)
 
     out["crash.report_type"] = "kscrash"
     out["crash.report_version"] = "1.0"

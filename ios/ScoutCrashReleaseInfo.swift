@@ -24,10 +24,20 @@ enum ScoutCrashReleaseInfo {
   }
 
   /// Fills the report's release from user info when the system section gave
-  /// none at all. A system release, even a partial one, is left alone: the
-  /// two halves must come from the same place.
+  /// none at all, and records where the release came from in
+  /// `crash.release_source` ("system" or "user_info"), so how often the
+  /// fallback fires shows in the data. A system release, even a partial one,
+  /// is left alone (and gets no source): the two halves must come from the
+  /// same place. `out` is checked after the system section was copied in,
+  /// which already dropped blank values, so a system section of blanks counts
+  /// as none and takes the fallback; keep that order.
   static func applyFallback(user: [String: Any], to out: inout [String: Any]) {
     let releaseKeys = ["crash.app_version", "crash.application_version", "crash.application_build_version"]
+    let hasVersion = out["crash.app_version"] != nil || out["crash.application_version"] != nil
+    if hasVersion && out["crash.application_build_version"] != nil {
+      out["crash.release_source"] = "system"
+      return
+    }
     guard releaseKeys.allSatisfy({ out[$0] == nil }),
           let version = nonBlank(user[versionKey]),
           let build = nonBlank(user[buildKey])
@@ -35,6 +45,7 @@ enum ScoutCrashReleaseInfo {
     out["crash.app_version"] = version
     out["crash.application_version"] = version
     out["crash.application_build_version"] = build
+    out["crash.release_source"] = "user_info"
   }
 
   private static func nonBlank(_ value: Any?) -> String? {

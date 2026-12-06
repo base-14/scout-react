@@ -28,6 +28,7 @@ ScoutCrashReleaseInfo.applyFallback(user: recorded, to: &missing)
 check(missing["crash.app_version"] as? String == "1.4.0", "fills crash.app_version")
 check(missing["crash.application_version"] as? String == "1.4.0", "fills crash.application_version")
 check(missing["crash.application_build_version"] as? String == "77", "fills crash.application_build_version")
+check(missing["crash.release_source"] as? String == "user_info", "marks a release taken from user info")
 
 // The system section, written by the crashing process, wins.
 var present: [String: Any] = [
@@ -35,12 +36,18 @@ var present: [String: Any] = [
 ]
 ScoutCrashReleaseInfo.applyFallback(user: recorded, to: &present)
 check(present["crash.app_version"] as? String == "1.3.0", "keeps the system section's version")
+check(present["crash.application_version"] as? String == "1.3.0", "keeps the system section's application_version")
 check(present["crash.application_build_version"] as? String == "70", "keeps the system section's build")
+check(present["crash.release_source"] as? String == "system", "marks a release from the system section")
 
 // A half-known release is no release (the reader needs both).
 var halfSystem: [String: Any] = ["crash.app_version": "1.3.0"]
 ScoutCrashReleaseInfo.applyFallback(user: recorded, to: &halfSystem)
 check(halfSystem["crash.application_build_version"] == nil, "doesn't mix a system version with a user-info build")
+check(halfSystem["crash.release_source"] == nil, "marks no source for a half-known release")
+var buildOnly: [String: Any] = ["crash.application_build_version": "70"]
+ScoutCrashReleaseInfo.applyFallback(user: recorded, to: &buildOnly)
+check(buildOnly["crash.app_version"] == nil, "doesn't mix a system build with a user-info version")
 
 var noUserRelease: [String: Any] = [:]
 ScoutCrashReleaseInfo.applyFallback(user: ["scout.session_id": "s"], to: &noUserRelease)
