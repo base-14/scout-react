@@ -74,3 +74,23 @@ jobs:
       - name: kotlin unit tests
         run: ./gradlew test --console=plain
         working-directory: android/unit-tests
+
+  ios-unit-tests:
+    name: ios unit tests (swift)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A pinned toolchain, not whatever Swift the runner image ships.
+    container: swift:6.0-noble
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: tools
+        run: |
+          apt-get update -qq && apt-get install -y -qq make >/dev/null
+          swiftc --version
+
+      # The iOS module needs Xcode, KSCrash and Expo to build, so this compiles
+      # only its KSCrash-free logic with plain swiftc.
+      - name: swift unit tests
+        run: make test-ios

@@ -1,4 +1,4 @@
-.PHONY: help install build typecheck test test-watch test-coverage test-android \
+.PHONY: help install build typecheck test test-watch test-coverage test-android test-ios \
         lint lint-fix fmt fmt-check check-compat check-exports clean audit ci all
 
 NODE_BIN := node_modules/.bin
@@ -28,6 +28,13 @@ test-coverage: ## Run unit tests with coverage report
 
 test-android: ## Run the Kotlin unit tests (needs only a JDK 17+; the wrapper fetches Gradle)
 	cd android/unit-tests && ./gradlew test --console=plain
+
+# Like test-android, not part of `ci` (it needs a Swift toolchain); CI runs it
+# in its own job.
+test-ios: ## Run the iOS unit tests (KSCrash-free code; needs only swiftc)
+	mkdir -p build/ios-unit-tests
+	swiftc ios/ScoutCrashReleaseInfo.swift ios-unit-tests/main.swift -o build/ios-unit-tests/run
+	build/ios-unit-tests/run
 
 lint: ## Run eslint
 	$(NODE_BIN)/eslint src
@@ -75,8 +82,8 @@ audit: ## Run npm audit (prod + all)
 	@echo "--- all ---"
 	@npm audit || true
 
-clean: ## Remove build outputs (JS + Kotlin)
-	rm -rf dist coverage
+clean: ## Remove build outputs (JS, Kotlin, Swift)
+	rm -rf dist coverage build
 	rm -rf android/unit-tests/build android/unit-tests/.gradle android/unit-tests/.kotlin
 
 ci: fmt-check lint typecheck test build check-compat check-exports ## Mirror the CI pipeline locally
