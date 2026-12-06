@@ -129,6 +129,8 @@ export const ATTR = {
   ERROR_ORIGIN: 'error.origin',
   ERROR_CAUSES_JSON: 'error.causes_json',
   ERROR_WAS_TRUNCATED: 'error.was_truncated',
+  /** True when error.causes_json was shortened to fit its cap (whole frames, then causes). */
+  ERROR_CAUSES_TRUNCATED: 'error.causes_truncated',
   ERROR_TIME_SINCE_APP_START_MS: 'error.time_since_app_start_ms',
   ERROR_CSP_DISPOSITION: 'error.csp.disposition',
   ERROR_CSP_VIOLATED_DIRECTIVE: 'error.csp.violated_directive',

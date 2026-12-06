@@ -452,3 +452,89 @@ describe('view counters', () => {
     expect(counters['view.crash.count']).toBe(1);
   });
 });
+
+// Stacks and causes are capped; the cut lands on whole frames and the causes
+// stay valid JSON (it used to slice mid-frame and mid-JSON).
+describe('Scout error truncation', () => {
+  let recorder: Recorder;
+  beforeEach(() => {
+    recorder = makeRecorder();
+  });
+  const IOS_PATH =
+    '/Users/me/Library/Developer/CoreSimulator/Devices/AFC5531E-01C5-4F71-B440-C1815A723FCA/data/Containers/Data/Application/3C459DDE-0038-4E74-8EDA-C75551138A1C/Documents/bundle-store/0193c0de-0000-7000-8000-00000000a010/main.jsbundle';
+  const longError = (message: string, frames: number) => {
+    const e = new Error(message);
+    e.stack = [
+      `Error: ${message}`,
+      ...Array.from(
+        { length: frames },
+        (_, i) => `    at fn${i} (address at ${IOS_PATH}:1:${1000 + i})`,
+      ),
+    ].join('\n');
+    return e;
+  };
+  const lastFrameIsWhole = (stack: string) =>
+    /:1:\d+\)$/.test(stack.split('\n').pop() ?? '');
+
+  it('a short error is reported exactly as before', async () => {
+    const s = await makeScout();
+    const inner = longError('db down', 2);
+    s.reportError(new Error('Loading failed', { cause: inner } as ErrorOptions));
+    const a = recorder.spans()[0]!.attributes;
+    expect(a[ATTR.ERROR_WAS_TRUNCATED]).toBe(false);
+    expect(JSON.parse(String(a[ATTR.ERROR_CAUSES_JSON]))).toEqual([
+      { message: 'db down', type: 'Error', stack: inner.stack, source: 'source' },
+    ]);
+    expect(a[ATTR.ERROR_CAUSES_TRUNCATED]).toBeUndefined();
+  });
+
+  it('cuts a long main stack at a whole frame (reportError and reportUncaught)', async () => {
+    const s = await makeScout();
+    s.reportError(longError('deep', 80));
+    s.reportUncaught(longError('deep uncaught', 80));
+    for (const span of recorder.spans()) {
+      const stack = String(span.attributes[ATTR.ERROR_STACK_TRACE]);
+      expect(stack.length).toBeLessThanOrEqual(8000);
+      expect(lastFrameIsWhole(stack)).toBe(true);
+      expect(span.attributes[ATTR.ERROR_WAS_TRUNCATED]).toBe(true);
+    }
+  });
+
+  it('keeps a long cause chain as valid JSON, marked as cut', async () => {
+    const s = await makeScout();
+    let err: Error | undefined;
+    for (let i = 4; i >= 0; i--) {
+      const e = longError(`level ${i}`, 30);
+      if (err) (e as Error & { cause?: unknown }).cause = err;
+      err = e;
+    }
+    s.reportError(new Error('top', { cause: err } as ErrorOptions));
+    s.reportUncaught(new Error('top uncaught', { cause: err } as ErrorOptions));
+    for (const span of recorder.spans()) {
+      const json = String(span.attributes[ATTR.ERROR_CAUSES_JSON]);
+      expect(json.length).toBeLessThanOrEqual(4000);
+      const causes = JSON.parse(json) as Array<{ message: string; stack?: string }>;
+      expect(causes[0]!.message).toBe('level 0');
+      expect(lastFrameIsWhole(causes[0]!.stack!)).toBe(true);
+      expect(span.attributes[ATTR.ERROR_CAUSES_TRUNCATED]).toBe(true);
+    }
+  });
+
+  it('the fingerprint does not depend on where the stack was cut', async () => {
+    const s = await makeScout();
+    s.reportError(longError('same', 80));
+    s.reportError(longError('same', 3));
+    const [a, b] = recorder.spans();
+    expect(a!.attributes[ATTR.ERROR_FINGERPRINT]).toBe(
+      b!.attributes[ATTR.ERROR_FINGERPRINT],
+    );
+  });
+
+  it('cuts the handling stack at a whole line', async () => {
+    const s = await makeScout();
+    s.reportError(new Error('x'));
+    const handling = String(recorder.spans()[0]!.attributes[ATTR.ERROR_HANDLING_STACK]);
+    expect(handling.length).toBeLessThanOrEqual(2000);
+    expect(handling.endsWith('\n')).toBe(false);
+  });
+});
