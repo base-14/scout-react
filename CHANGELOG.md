@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.27] - 2026-12-08
+
 ### Fixed
 
 - **Error stacks and causes are cut at whole frames, and `error.causes_json`
