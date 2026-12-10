@@ -21,6 +21,7 @@ describe('resolveConfig', () => {
     expect(r.enableAnrDetection).toBe(true);
     expect(r.enableBatteryTracking).toBe(true);
     expect(r.enableNetworkTracking).toBe(true);
+    expect(r.enableRouteTracking).toBe(true);
     expect(r.enableLogging).toBe(true);
     expect(r.captureConsole).toBe(false);
     expect(r.sessionSampleRate).toBe(1);

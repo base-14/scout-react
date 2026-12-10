@@ -182,6 +182,7 @@ Every auto-instrumentation can be turned off independently. All default to `true
 | `enableMemoryMetrics` | **`false`** | RN/web process memory sampling. Emits `*.memory.*` metrics. Opt-in. |
 | `enableCpuMetrics` | **`false`** | RN CPU usage sampling. Emits `react_native.cpu.usage`. Opt-in. |
 | `enableWebVitals` | `true` | Web: LCP, INP, CLS, FCP, TTFB. Emits `web_vital` spans. |
+| `enableRouteTracking` | `true` | Web: page views from `history` navigation. Emits `screen_view`, `screen_load` and `view_session` spans, and sets the `screen.name` other events carry. `false` sends none of them, and the scroll depth, page states and web vitals recorded on `screen_view` are lost with it. React Native page views come from `Scout.attachNavigationContainer`. |
 | `enableUncleanExitDetection` | `true` (web: `false` inside an embedded WebView) | A persistent session marker that reports the previous session as `app_unclean_exit` when it ended without `pagehide` / a clean background transition. Not a crash: it never touches crash-free rate or `view.crash.count`. Web defaults it off when the UA is an Android system WebView (`wv` token) or an iOS WKWebView (no `Safari/` product), because the host closes the page without any unload signal; pass `true` or `false` to override the heuristic. One report per terminated session, and only for sessions that were sampled. |
 | `enableBatteryTracking` | `true` | RN: battery level + charging state on every span. |
 | `enableNetworkTracking` | `true` | Wraps `fetch` / `XMLHttpRequest`. Emits `http.request` spans + provider classification + GraphQL parse. |
@@ -224,7 +225,7 @@ The SDK always stamps **`scout.react.version`** on every span, metric and log, o
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `beforeSend` | `(event) => event \| null` | `undefined` | Runs on every span/metric/log before export. Return `null` to drop the event entirely. Mutate the passed object to redact PII (`delete event['enduser.email']`). |
+| `beforeSend` | `(event) => event \| null` | `undefined` | Runs on every span/metric/log before export, `screen_view` included. Return `null` to drop the event entirely. Mutate the passed object to redact PII (`delete event['enduser.email']`). |
 
 ## Debug
 

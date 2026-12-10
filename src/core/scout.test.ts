@@ -183,6 +183,57 @@ describe('Scout.emitSpan', () => {
     expect(x).not.toBe(y);
   });
 });
+describe('Scout.startRootSpan', () => {
+  let recorder: Recorder;
+  beforeEach(() => {
+    recorder = makeRecorder();
+  });
+  it('runs beforeSend on the root span and exports what it returns', async () => {
+    let seen: any = null;
+    const s = await makeScout({
+      beforeSend: (e: any) => {
+        if (e.name === SPAN.SCREEN_VIEW) seen = { ...e };
+        e[ATTR.VIEW_URL] = String(e[ATTR.VIEW_URL]).split('?')[0];
+        return e;
+      },
+    });
+    s.startRootSpan(SPAN.SCREEN_VIEW, {
+      [ATTR.SCREEN_NAME]: '/callback',
+      [ATTR.VIEW_URL]: 'https://app.test/callback?code=secret&state=xyz',
+    });
+    s.setRootSpan(null);
+    expect(seen?.type).toBe('span');
+    expect(seen?.[ATTR.VIEW_URL]).toBe('https://app.test/callback?code=secret&state=xyz');
+    expect(seen?.[ATTR.SESSION_ID]).toBeTruthy();
+    const root = recorder.spans().find((sp) => sp.name === SPAN.SCREEN_VIEW);
+    expect(root?.attributes[ATTR.VIEW_URL]).toBe('https://app.test/callback');
+    expect(root?.attributes.type).toBeUndefined();
+    expect(root?.attributes.name).toBeUndefined();
+  });
+  it('does not export a root span beforeSend drops, but still parents the screen on it', async () => {
+    const s = await makeScout({
+      beforeSend: (e: any) => (e.name === SPAN.SCREEN_VIEW ? null : e),
+    });
+    const root = s.startRootSpan(SPAN.SCREEN_VIEW, { [ATTR.SCREEN_NAME]: '/callback' });
+    s.emitSpan('user_interaction', {});
+    s.setRootSpan(null);
+    const all = recorder.spans();
+    expect(all.find((sp) => sp.name === SPAN.SCREEN_VIEW)).toBeUndefined();
+    const interaction = all.find((sp) => sp.name === 'user_interaction');
+    expect(root).not.toBeNull();
+    expect(s.rootSpan).toBeNull();
+    expect(interaction?.spanContext().traceId).toBe(root?.spanContext().traceId);
+    expect(interaction?.parentSpanContext?.spanId).toBe(root?.spanContext().spanId);
+  });
+  it('gives each dropped root its own trace', async () => {
+    const s = await makeScout({ beforeSend: () => null });
+    const a = s.startRootSpan(SPAN.SCREEN_VIEW, { [ATTR.SCREEN_NAME]: '/a' });
+    const b = s.startRootSpan(SPAN.SCREEN_VIEW, { [ATTR.SCREEN_NAME]: '/b' });
+    expect(a?.spanContext().traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(a?.spanContext().spanId).toMatch(/^[0-9a-f]{16}$/);
+    expect(a?.spanContext().traceId).not.toBe(b?.spanContext().traceId);
+  });
+});
 describe('Scout.reportError', () => {
   let recorder: Recorder;
   beforeEach(() => {

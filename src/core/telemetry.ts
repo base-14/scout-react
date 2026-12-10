@@ -36,6 +36,7 @@ export function emitScoutConfigLog(scout: Scout): void {
     'enableMemoryMetrics',
     'enableCpuMetrics',
     'enableWebVitals',
+    'enableRouteTracking',
     'enableUncleanExitDetection',
     'enableBatteryTracking',
     'enableNetworkTracking',

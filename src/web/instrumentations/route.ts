@@ -86,10 +86,13 @@ export function installRouteTracker(scout: Scout): () => void {
     history.replaceState = origReplace;
     window.removeEventListener('popstate', handleChange);
     scout.setRootSpan(null);
+    activeScreen = null;
   };
 }
 function locationToScreen(): string {
   if (typeof window === 'undefined') return '/';
   const { pathname, hash } = window.location;
-  return hash && hash.startsWith('#/') ? hash.slice(1) : pathname || '/';
+  // A hash route's query is cut like the path route's: it can carry an OAuth
+  // code, and screen.name is on every event and a metric dimension.
+  return hash && hash.startsWith('#/') ? hash.slice(1).split('?')[0]! : pathname || '/';
 }

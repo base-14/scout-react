@@ -271,7 +271,7 @@ Scout.logEvent('purchase_completed', { sku: 'SKU-1', amount: '49.99' });
 
 ## Filtering and PII scrubbing — `beforeSend`
 
-Runs on every span / metric / log before export. Return `null` to drop, return the event to send modified.
+Runs on every span / metric / log before export, page views (`screen_view`) included. Return `null` to drop, return the event to send modified.
 
 ```ts
 beforeSend: (event) => {
@@ -279,9 +279,13 @@ beforeSend: (event) => {
   if (String(event['http.url'] ?? '').includes('/health')) return null;
   // Scrub PII
   delete event['enduser.email'];
+  // Keep OAuth codes out of page URLs
+  if (event['view.url']) event['view.url'] = String(event['view.url']).split(/[?#]/)[0];
   return event;
 },
 ```
+
+`beforeSend` sees the attributes a `screen_view` starts with; values the SDK adds while the page is open (web vitals, scroll depth, page states, custom timings) are not filtered. Dropping a `screen_view` keeps it from being exported; the spans recorded on that screen still share one trace, under a parent that is not exported.
 
 ---
 
@@ -414,6 +418,7 @@ await Scout.initialize({
   enableFrameMetrics: true,                  // web + RN
   enableMemoryMetrics: true,                 // web + RN
   enableWebVitals: true,                     // web
+  enableRouteTracking: true,                 // web
   enableBatteryTracking: true,
   enableNetworkTracking: true,
   enableLogging: true,

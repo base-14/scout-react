@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`enableRouteTracking` (web, default `true`).** `false` mounts no route
+  tracker, so no `screen_view`, `screen_load` or `view_session` spans are
+  sent. Route tracking was the one web tracker that could not be turned off.
+
+### Fixed
+
+- **`beforeSend` now runs on page views.** `screen_view` spans (web and React
+  Native) were created without it, so a filter that scrubbed `view.url`
+  everywhere else still exported the full page URL on page views, query
+  string included: after an OAuth sign-in, the `code` and `state`. The filter
+  now sees the attributes a `screen_view` starts with, and what it returns is
+  what is exported. Values the SDK adds while the page is open (web vitals,
+  scroll depth, page states, custom timings) are not filtered. Returning
+  `null` drops it: the screen's other spans still share one trace, under a
+  parent that is not exported. If your `beforeSend` keeps only the span names
+  it lists, add `screen_view` to that list, or the screen's spans lose their
+  parent.
+- **Hash-routed pages are named without their query.** A `#/callback?code=…`
+  route was named `/callback?code=…`, and the screen name is on every event,
+  in breadcrumbs, in `view.referrer` and a metric dimension, so the code
+  leaked there too and each code made a new metric series. The query is now
+  cut, as it already was for path routes; a change of query alone no longer
+  starts a new page view.
+
 ## [0.1.27] - 2026-12-08
 
 ### Fixed
