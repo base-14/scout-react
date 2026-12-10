@@ -280,7 +280,7 @@ beforeSend: (event) => {
   // Scrub PII
   delete event['enduser.email'];
   // Keep OAuth codes out of page URLs
-  if (event['view.url']) event['view.url'] = String(event['view.url']).split('?')[0];
+  if (event['view.url']) event['view.url'] = String(event['view.url']).split(/[?#]/)[0];
   return event;
 },
 ```

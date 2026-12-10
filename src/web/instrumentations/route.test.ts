@@ -70,6 +70,20 @@ describe('installRouteTracker', () => {
     expect(traceB).toBeTruthy();
     expect(traceA).not.toBe(traceB);
   });
+  it('names a hash route without its query', async () => {
+    await wait();
+    history.pushState({}, '', '/#/callback?code=secret&state=xyz');
+    await wait();
+    history.pushState({}, '', '/#/orders');
+    await wait(50);
+    const names = recorder
+      .spans()
+      .filter((s) => s.name === SPAN.SCREEN_VIEW || s.name === SPAN.VIEW_SESSION)
+      .flatMap((s) => [s.attributes[ATTR.SCREEN_NAME], s.attributes[ATTR.VIEW_REFERRER]]);
+    expect(names).toContain('/callback');
+    expect(names.some((n) => String(n).includes('code='))).toBe(false);
+    expect(scout.currentScreen).toBe('/orders');
+  });
   it('skips emission when pathname does not change (e.g. hash-only)', async () => {
     await wait();
     const before = recorder.spans().filter((s) => s.name === SPAN.SCREEN_VIEW).length;
