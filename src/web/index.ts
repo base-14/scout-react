@@ -332,7 +332,8 @@ export const Scout = {
     }
     if (resolved.captureConsole)
       mount('installConsoleCapture', () => installConsoleCapture(core));
-    mount('installRouteTracker', () => installRouteTracker(core));
+    if (resolved.enableRouteTracking)
+      mount('installRouteTracker', () => installRouteTracker(core));
     if (core.enabled) startCrashDetector();
     mount('installScrollDepthTracker', () => installScrollDepthTracker(core));
     mount('installPageStateTracker', () => installPageStateTracker(core));

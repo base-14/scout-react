@@ -9,6 +9,7 @@ import {
   type Histogram,
   type UpDownCounter,
   SpanStatusCode,
+  TraceFlags,
 } from '@opentelemetry/api';
 import { logs, type Logger as OtelLogger } from '@opentelemetry/api-logs';
 import {
@@ -34,7 +35,7 @@ import { resolveConfig, type ResolvedConfig, type ScoutConfig } from './config';
 import type { PlatformAdapter } from './platform';
 import type { Attributes, AttributeValue, SeverityText } from './types';
 import { SCOPE_NAME, SCOPE_VERSION } from './scope';
-import { uuidv4 } from './uuid';
+import { randomHex, uuidv4 } from './uuid';
 import { normalizeOtaId } from './ota-id';
 import type { Release, ReleaseTracers } from './release-tracers';
 import { DisabledPeriods, crashHappenedWhileDisabled } from './disabled-periods';
@@ -473,9 +474,20 @@ export class Scout {
     const bypassForErrors =
       this._config.alwaysCaptureErrors && ERROR_CLASS_SPANS.has(name);
     if (!bypassForErrors && !this.session.isSampled) return null;
-    const span = this.tracer.startSpan(name, {
-      attributes: toOtelAttrs({ ...attributes, ...this.commonAttributes() }),
+    const filtered = applyBeforeSend(this._config.beforeSend, 'span', name, {
+      ...attributes,
+      ...this.commonAttributes(),
     });
+    // A dropped root still has to exist: the screen's other spans parent on
+    // it. A non-recording span gives them a trace to share and is never
+    // exported.
+    const span = filtered
+      ? this.tracer.startSpan(name, { attributes: toOtelAttrs(filtered.attributes) })
+      : trace.wrapSpanContext({
+          traceId: randomHex(16),
+          spanId: randomHex(8),
+          traceFlags: TraceFlags.SAMPLED,
+        });
     this.setRootSpan(span);
     return span;
   }

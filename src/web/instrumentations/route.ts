@@ -86,6 +86,7 @@ export function installRouteTracker(scout: Scout): () => void {
     history.replaceState = origReplace;
     window.removeEventListener('popstate', handleChange);
     scout.setRootSpan(null);
+    activeScreen = null;
   };
 }
 function locationToScreen(): string {

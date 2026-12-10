@@ -80,6 +80,14 @@ describe('Scout lifecycle — install and uninstall', () => {
     );
   });
 
+  it('leaves history alone when route tracking is off', async () => {
+    await Scout.initialize({ ...config(), enableRouteTracking: false });
+    expect(Scout.isInitialized).toBe(true);
+    expect(patchedGlobals()).not.toContain('history.pushState');
+    expect(patchedGlobals()).not.toContain('history.replaceState');
+    expect(Scout.instance?.rootSpan).toBeNull();
+  });
+
   // The guarantee a host relies on: after teardown the page carries no trace of
   // the SDK, so navigation and requests outside the host go unreported.
   it('restores every patched global on shutdown', async () => {

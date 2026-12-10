@@ -58,6 +58,14 @@ export interface ScoutConfig {
   enableCpuMetrics?: boolean;
   enableWebVitals?: boolean;
   /**
+   * Web: record page views from the browser's history (default `true`):
+   * `screen_view`, `screen_load` and `view_session` spans, and the screen
+   * name other events carry. `false` mounts no route tracker, so none of
+   * those are sent. React Native page views come from
+   * `Scout.attachNavigationContainer` instead.
+   */
+  enableRouteTracking?: boolean;
+  /**
    * Report a session that ended without `pagehide` / a clean background
    * transition as an `app_unclean_exit` span on the next launch. Web
    * defaults this to `false` inside an embedded WebView (Android system
@@ -249,6 +257,7 @@ export function resolveConfig(config: ScoutConfig): ResolvedConfig {
     enableCpuMetrics: config.enableCpuMetrics ?? false,
     maxTombstoneBytes: Math.max(4096, config.maxTombstoneBytes ?? 131072),
     enableWebVitals: config.enableWebVitals ?? true,
+    enableRouteTracking: config.enableRouteTracking ?? true,
     enableUncleanExitDetection: config.enableUncleanExitDetection ?? true,
     enableBatteryTracking: config.enableBatteryTracking ?? true,
     enableNetworkTracking: config.enableNetworkTracking ?? true,
