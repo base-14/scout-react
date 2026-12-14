@@ -15,6 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **React Native: a native crash is credited to the user it happened to.** A
+  native crash is sent on the next launch, and it took its user (`user.id`,
+  `user.anonymous_id` and the `setUser` attributes) from whoever was logged in
+  then. If another user had logged in on the device first, the crash was
+  credited to them: in per-user crash counts, Affected Users and that user's
+  sessions. The SDK now saves the user with the report when the crash
+  happens (Android NDK and JVM handlers, iOS KSCrash) and sends it under that
+  user; a crash while no user was set is sent with no user. Android JVM
+  crashes now also keep the session they happened in, which they lacked. A
+  user context over 4 KB is not saved by the NDK handler, and MetricKit and
+  Android exit-info reports, and reports written by earlier SDK versions,
+  are still sent under the user current at that time.
 - **`beforeSend` now runs on page views.** `screen_view` spans (web and React
   Native) were created without it, so a filter that scrubbed `view.url`
   everywhere else still exported the full page URL on page views, query
