@@ -75,6 +75,11 @@ jobs:
         run: ./gradlew test --console=plain
         working-directory: android/unit-tests
 
+      # The NDK signal handler built on the host (gcc, setup-java's jni.h):
+      # checks the crash reports it writes.
+      - name: ndk crash writer tests
+        run: make test-android-ndk
+
   ios-unit-tests:
     name: ios unit tests (swift)
     runs-on: ubuntu-latest

@@ -200,6 +200,12 @@ class ScoutCrashModule : Module() {
       ScoutNdkSignalHandler.setSessionContextIfLoaded(sessionId, sessionStartedAt)
     }
 
+    // The user.* attributes current now, as JSON: saved with a crash so it is
+    // sent under the user it happened to, not whoever is logged in later.
+    AsyncFunction("setUserContext") { json: String ->
+      ScoutNdkSignalHandler.setUserContextIfLoaded(json)
+    }
+
 
     AsyncFunction("getProcessStartTimeMillis") { ->
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
