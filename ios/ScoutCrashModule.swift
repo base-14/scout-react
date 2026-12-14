@@ -96,6 +96,12 @@ public class ScoutCrashModule: Module {
       ScoutKSCrashIntegration.setSessionContext(sessionId: sessionId, sessionStartedAt: sessionStartedAt)
     }
 
+    // The user.* attributes current now, as JSON: saved with a crash so it is
+    // sent under the user it happened to, not whoever is logged in later.
+    AsyncFunction("setUserContext") { (json: String) -> Void in
+      ScoutKSCrashIntegration.setUserContext(json)
+    }
+
     AsyncFunction("startHangDetection") { (thresholdMs: Int) -> Void in
       guard thresholdMs > 0 else { return }
       if self.mainThreadPort == thread_t(MACH_PORT_NULL) {

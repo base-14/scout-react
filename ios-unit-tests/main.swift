@@ -128,6 +128,27 @@ let unnamed1 = ScoutReportDrain.pendingFileName(reportID: nil)
 let unnamed2 = ScoutReportDrain.pendingFileName(reportID: "")
 check(unnamed1.hasPrefix("ks_") && unnamed1.hasSuffix(".json") && unnamed1 != unnamed2, "a report without an id gets a unique name")
 
+// The user a crash happened under, saved in KSCrash's user info and written
+// into the report for the JS reader (the key the Android writers use too).
+let savedUser = "{\"user.id\":\"trainer-1\"}"
+check(ScoutCrashUserContext.userInfo(json: savedUser)[ScoutCrashUserContext.key] as? String == savedUser,
+      "records the user context in user info")
+check(ScoutCrashUserContext.userInfo(json: "").isEmpty, "records nothing for an empty user context")
+var withUser: [String: Any] = ["crash.type": "kscrash"]
+ScoutCrashUserContext.apply(user: [ScoutCrashUserContext.key: savedUser], to: &withUser)
+check(withUser["crash.user_context"] as? String == savedUser, "writes crash.user_context")
+var noUser: [String: Any] = ["crash.type": "kscrash"]
+ScoutCrashUserContext.apply(user: [:], to: &noUser)
+check(noUser["crash.user_context"] == nil, "writes no crash.user_context without a saved user")
+var blankUser: [String: Any] = ["crash.type": "kscrash"]
+ScoutCrashUserContext.apply(user: [ScoutCrashUserContext.key: ""], to: &blankUser)
+check(blankUser["crash.user_context"] == nil, "writes no crash.user_context for a blank one")
+var notAString: [String: Any] = ["crash.type": "kscrash"]
+ScoutCrashUserContext.apply(user: [ScoutCrashUserContext.key: ["user.id": "x"]], to: &notAString)
+check(notAString["crash.user_context"] == nil, "writes no crash.user_context that is not a string")
+check(ScoutCrashUserContext.internalKeys.contains(ScoutCrashUserContext.key),
+      "keeps the user context out of crash.user_info_json")
+
 if failures > 0 {
   print("\(failures) failed")
   exit(1)

@@ -42,7 +42,7 @@ test-android-ndk: ## Run the NDK crash report writer tests (Linux: gcc, JDK, pyt
 # in its own job.
 test-ios: ## Run the iOS unit tests (KSCrash-free code; needs only swiftc)
 	mkdir -p build/ios-unit-tests
-	swiftc ios/ScoutCrashReleaseInfo.swift ios/ScoutReportDrain.swift ios-unit-tests/main.swift -o build/ios-unit-tests/run
+	swiftc ios/ScoutCrashReleaseInfo.swift ios/ScoutCrashUserContext.swift ios/ScoutReportDrain.swift ios-unit-tests/main.swift -o build/ios-unit-tests/run
 	build/ios-unit-tests/run
 
 lint: ## Run eslint
