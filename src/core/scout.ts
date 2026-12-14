@@ -517,6 +517,32 @@ export class Scout {
     this._lastInteractionScreen = null;
     return out;
   }
+  /**
+   * The `user.*` part of `commonAttributes()`: id, the attributes given to
+   * `setUser` (prefixed `user.`) and the anonymous id. The native crash
+   * writers save it, so a crash sent on a later launch keeps its user.
+   */
+  userContext(): Attributes {
+    const attrs: Attributes = {};
+    const uid = this.user.id;
+    if (uid) attrs[ATTR.USER_ID] = uid;
+    for (const [k, v] of Object.entries(this.user.attributes)) {
+      attrs[k.startsWith('user.') ? k : `user.${k}`] = v;
+    }
+    const anon = this._anonymousId;
+    if (anon) attrs[ATTR.USER_ANONYMOUS_ID] = anon;
+    return attrs;
+  }
+  /** Called after `setUser` and `clearUser`. One listener; `null` removes it. */
+  setUserListener(listener: (() => void) | null): void {
+    this._onUserChange = listener;
+  }
+  private _onUserChange: (() => void) | null = null;
+  private notifyUserChange(): void {
+    try {
+      this._onUserChange?.();
+    } catch {}
+  }
   commonAttributes(): Attributes {
     const attrs: Attributes = {
       [ATTR.SESSION_TYPE]: 'user',
@@ -533,11 +559,7 @@ export class Scout {
     for (const [k, v] of Object.entries(this._sessionAttrs)) {
       attrs[k] = v;
     }
-    const uid = this.user.id;
-    if (uid) attrs[ATTR.USER_ID] = uid;
-    for (const [k, v] of Object.entries(this.user.attributes)) {
-      attrs[k.startsWith('user.') ? k : `user.${k}`] = v;
-    }
+    Object.assign(attrs, this.userContext());
     if (this._config.enableConnectivityTracking) {
       if (this._connectionType && this._connectionType !== 'unknown') {
         attrs[ATTR.NETWORK_CONNECTION_TYPE] = this._connectionType;
@@ -553,8 +575,6 @@ export class Scout {
         attrs[ATTR.NETWORK_CONNECTION_DOWNLINK_MBPS] = quality.downlinkMbps;
       }
     }
-    const anon = this._anonymousId;
-    if (anon) attrs[ATTR.USER_ANONYMOUS_ID] = anon;
     // Only setOtaId / config.otaId set it: a runtime or session attribute of
     // the same name must not fake (or erase) the update errors are matched to.
     if (attrs[ATTR.SCOUT_OTA_ID] !== undefined) {
@@ -885,6 +905,7 @@ export class Scout {
     const previous = this.user.id;
     this.user.set(id, attributes);
     this.rotateIfUserChanged(previous, this.user.id);
+    this.notifyUserChange();
   }
   /** Clears the user and the per-user sampling value. Starts a new session if user sampling was in play. */
   clearUser(): void {
@@ -892,6 +913,7 @@ export class Scout {
     this.user.clear();
     this.setUserSampling(null);
     this.rotateIfUserChanged(previous, null);
+    this.notifyUserChange();
   }
   logDebug(message: string, opts?: LogOpts | Attributes): void {
     this.emitLog('DEBUG', message, mergeLogAttrs(opts));
