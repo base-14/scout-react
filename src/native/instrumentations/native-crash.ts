@@ -69,6 +69,33 @@ export function releaseOfCrash(report: Record<string, unknown>): Release | null 
   return { version: version.trim(), build: build.trim() };
 }
 
+/**
+ * The `user.*` attributes saved with a report when it was written, or `null`
+ * when it has none (an older SDK) or they cannot be read. An empty object is a
+ * crash while no user was known: the crash then has no user.
+ */
+export function userOfCrash(
+  report: Record<string, unknown>,
+): Record<string, string | number | boolean> | null {
+  const raw = report[ATTR.CRASH_USER_CONTEXT];
+  if (typeof raw !== 'string') return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const out: Record<string, string | number | boolean> = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    if (!k.startsWith('user.')) continue;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
 /** `module` stands in for the native ScoutCrash module in tests. */
 export async function installNativeCrashReader(
   scout: Scout,
@@ -136,6 +163,7 @@ export async function installNativeCrashReader(
           if (!k.startsWith('crash.')) continue;
           if (k === 'crash.type' || k === 'crash.reason' || k === 'crash.stack_trace')
             continue;
+          if (k === ATTR.CRASH_USER_CONTEXT) continue;
           if (v === undefined || v === null) continue;
           if (typeof v === 'string') {
             if (v === '') continue;
@@ -183,6 +211,15 @@ export async function installNativeCrashReader(
         }
         if (crashedSessionStart) {
           common[ATTR.SESSION_START_TIME] = crashedSessionStart;
+        }
+        // The user who crashed, when the report saved one. Reports from older
+        // SDK versions keep whoever is logged in now.
+        const crashedUser = userOfCrash(report);
+        if (crashedUser) {
+          for (const k of Object.keys(common)) {
+            if (k.startsWith('user.')) delete common[k];
+          }
+          Object.assign(common, crashedUser);
         }
         const payload = payloadWindow(report);
         if (crashType === METRIC_KIT_CRASH || crashType === METRIC_KIT_HANG) {
