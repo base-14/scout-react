@@ -162,3 +162,97 @@ describe('crash replayed under the user who crashed', () => {
     expect(exits[0]!.attributes['exit.user_context']).toBeUndefined();
   });
 });
+
+describe('crash.user_source says where the crash user came from', () => {
+  let rec: Recorder;
+  beforeEach(() => {
+    rec = makeRecorder();
+  });
+  const drain = async (report: Report, now?: string) => {
+    const s = await makeScout();
+    if (now) s.setUser(now);
+    await installNativeCrashReader(s, fakeCrashModule([report]));
+    return rec.spans();
+  };
+  const crashSource = (spans: ReturnType<Recorder['spans']>) => {
+    const crash = spans.filter((x) => x.name === SPAN.NATIVE_CRASH);
+    expect(crash).toHaveLength(1);
+    return crash[0]!.attributes['crash.user_source'];
+  };
+
+  it('is crash_time when the report saved the user', async () => {
+    const spans = await drain(
+      nativeCrash(userContext({ 'user.id': 'trainer-crashed' })),
+      'trainer-now',
+    );
+    expect(crashSource(spans)).toBe('crash_time');
+  });
+
+  it('is crash_time when the report saved that nobody was logged in', async () => {
+    const spans = await drain(nativeCrash(userContext({})), 'trainer-now');
+    expect(crashSource(spans)).toBe('crash_time');
+  });
+
+  it('is delivery for a report that saved no user', async () => {
+    expect(crashSource(await drain(nativeCrash(), 'trainer-now'))).toBe('delivery');
+  });
+
+  it('is delivery, never empty, when nobody is logged in now either', async () => {
+    expect(crashSource(await drain(nativeCrash()))).toBe('delivery');
+  });
+
+  it('is delivery when the saved user cannot be read', async () => {
+    for (const bad of ['{not json', '[]', '"trainer"', 'null', '']) {
+      rec = makeRecorder();
+      const spans = await drain(
+        nativeCrash({ 'crash.user_context': bad }),
+        'trainer-now',
+      );
+      expect(crashSource(spans)).toBe('delivery');
+    }
+  });
+
+  it('cannot be set by the report itself', async () => {
+    const spans = await drain(
+      nativeCrash({ 'crash.user_source': 'crash_time' }),
+      'trainer-now',
+    );
+    expect(crashSource(spans)).toBe('delivery');
+  });
+
+  it('is carried as exit.user_source on app_exit spans', async () => {
+    const spans = await drain(
+      {
+        ...nativeCrash(userContext({ 'user.id': 'trainer-crashed' })),
+        'crash.type': 'low_memory',
+        [EXIT_SPAN_KEY]: SPAN.APP_EXIT,
+      },
+      'trainer-now',
+    );
+    const exits = spans.filter((x) => x.name === SPAN.APP_EXIT);
+    expect(exits).toHaveLength(1);
+    expect(exits[0]!.attributes['exit.user_source']).toBe('crash_time');
+    expect(exits[0]!.attributes['crash.user_source']).toBeUndefined();
+  });
+
+  it('is on MetricKit hangs, which never save a user', async () => {
+    const spans = await drain(
+      { 'crash.type': 'metric_kit_hang', 'crash.hang_duration_ms': 3000 },
+      'trainer-now',
+    );
+    const anr = spans.filter((x) => x.name === SPAN.ANR);
+    expect(anr).toHaveLength(1);
+    expect(anr[0]!.attributes['crash.user_source']).toBe('delivery');
+  });
+
+  it('is only on replayed crash spans', async () => {
+    const spans = await drain(
+      nativeCrash(userContext({ 'user.id': 'trainer-crashed' })),
+      'trainer-now',
+    );
+    const others = spans.filter((x) => x.name !== SPAN.NATIVE_CRASH);
+    for (const span of others) {
+      expect(span.attributes['crash.user_source']).toBeUndefined();
+    }
+  });
+});

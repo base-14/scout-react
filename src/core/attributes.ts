@@ -148,6 +148,12 @@ export const ATTR = {
    * later launch is credited to that user, not to whoever is logged in then.
    */
   CRASH_USER_CONTEXT: 'crash.user_context',
+  /**
+   * Where a replayed crash's `user.*` attributes come from: `crash_time` when
+   * the report saved them, `delivery` when they are the user current at drain
+   * (reports from older SDKs, OS records, unreadable notes).
+   */
+  CRASH_USER_SOURCE: 'crash.user_source',
   CRASH_TIMESTAMP: 'crash.timestamp',
   CRASH_STATUS: 'crash.status',
   CRASH_LAST_SCREEN: 'crash.last_screen',

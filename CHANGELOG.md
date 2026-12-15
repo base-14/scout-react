@@ -26,7 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crashes now also keep the session they happened in, which they lacked. A
   user context over 4 KB is not saved by the NDK handler, and MetricKit and
   Android exit-info reports, and reports written by earlier SDK versions,
-  are still sent under the user current at that time.
+  are still sent under the user current at that time. Every replayed crash
+  now says which: `crash.user_source` is `crash_time` when the report saved
+  its user and `delivery` when it fell back (`exit.user_source` on
+  `app_exit`).
 - **`beforeSend` now runs on page views.** `screen_view` spans (web and React
   Native) were created without it, so a filter that scrubbed `view.url`
   everywhere else still exported the full page URL on page views, query

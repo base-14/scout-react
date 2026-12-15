@@ -34,6 +34,11 @@ import {
  */
 export const EXIT_SPAN_KEY = 'scout.span';
 
+/** `crash.user_source`: the report saved the user who crashed. */
+export const USER_AT_CRASH = 'crash_time';
+/** `crash.user_source`: the report saved none; the user current at drain is used. */
+export const USER_AT_DELIVERY = 'delivery';
+
 /**
  * `crash.*` → `exit.*` for the `app_exit` span shape: the OS reason name
  * becomes `exit.reason`, its description `exit.description`, every other
@@ -221,6 +226,9 @@ export async function installNativeCrashReader(
           }
           Object.assign(common, crashedUser);
         }
+        // Set here, after the report's own crash.* keys, so a report can't
+        // claim it.
+        attrs[ATTR.CRASH_USER_SOURCE] = crashedUser ? USER_AT_CRASH : USER_AT_DELIVERY;
         const payload = payloadWindow(report);
         if (crashType === METRIC_KIT_CRASH || crashType === METRIC_KIT_HANG) {
           // MetricKit doesn't say which session crashed: take the one running
