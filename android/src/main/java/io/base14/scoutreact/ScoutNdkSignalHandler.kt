@@ -155,6 +155,14 @@ object ScoutNdkSignalHandler {
     }
   }
 
+  fun setUserContextIfLoaded(json: String) {
+    if (!loaded) return
+    try {
+      setUserContext(json)
+    } catch (_: Throwable) {
+    }
+  }
+
   @JvmStatic
   external fun setContext(
     model: String,
@@ -205,6 +213,9 @@ object ScoutNdkSignalHandler {
 
   @JvmStatic
   external fun setSessionContext(sessionId: String, sessionStartedAt: String)
+
+  @JvmStatic
+  external fun setUserContext(json: String)
 
   @JvmStatic
   external fun setBuildFingerprint(fingerprint: String)

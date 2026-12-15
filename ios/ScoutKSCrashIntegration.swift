@@ -35,6 +35,15 @@ enum ScoutKSCrashIntegration {
     mergeUserInfo("scout.session_started_at", sessionStartedAt)
   }
 
+  /// The current `user.*` attributes as JSON; an empty string forgets them.
+  static func setUserContext(_ json: String) {
+    userInfoLock.lock()
+    userInfoState.removeValue(forKey: ScoutCrashUserContext.key)
+    userInfoState.merge(ScoutCrashUserContext.userInfo(json: json)) { _, new in new }
+    KSCrash.shared.userInfo = userInfoState
+    userInfoLock.unlock()
+  }
+
   static func installIfNeeded(reportPath: String) {
     guard !installed else { return }
     let crash = KSCrash.shared
@@ -92,6 +101,7 @@ enum ScoutKSCrashIntegration {
   private static let internalUserInfoKeys: Set<String> =
     Set(["scout.breadcrumbs", "scout.session_id", "scout.session_started_at"])
       .union(ScoutCrashReleaseInfo.internalKeys)
+      .union(ScoutCrashUserContext.internalKeys)
 
   private static func flatten(report: [String: Any]) -> [String: Any] {
     var out: [String: Any] = [:]
@@ -333,6 +343,7 @@ enum ScoutKSCrashIntegration {
     if let sstart = userInfo["scout.session_started_at"] as? String, !sstart.isEmpty {
       out["crash.session_started_at"] = sstart
     }
+    ScoutCrashUserContext.apply(user: userInfo, to: &out)
     let extras = userInfo.filter { !internalUserInfoKeys.contains($0.key) }
     if !extras.isEmpty,
        let data = try? JSONSerialization.data(withJSONObject: extras, options: []),

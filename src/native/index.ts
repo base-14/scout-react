@@ -54,6 +54,7 @@ import { installNativeTapTracker } from './instrumentations/tap';
 import { installNativeCrashReader } from './instrumentations/native-crash';
 import { installUiHangDetector } from './instrumentations/ui-hang';
 import { installNativeContextTracker } from './instrumentations/context';
+import { installCrashUserContext } from './crash-user-context';
 import { emitScoutConfigLog, emitScoutUsageOnce } from '../core/telemetry';
 import { ScoutRootBoundary } from './error-boundary';
 import { withSuppression, isSuppressingSdkErrors } from './soft-load';
@@ -434,6 +435,7 @@ export const Scout = {
         } catch {}
       };
       pushSessionContext();
+      _disposers.push(installCrashUserContext(core, ScoutCrash ?? null));
       if (typeof ScoutCrash?.notifySessionRotated === 'function') {
         core.sessionManager.setRotationListener(() => {
           try {

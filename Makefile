@@ -1,4 +1,4 @@
-.PHONY: help install build typecheck test test-watch test-coverage test-android test-ios \
+.PHONY: help install build typecheck test test-watch test-coverage test-android test-android-ndk test-ios \
         lint lint-fix fmt fmt-check check-compat check-exports clean audit ci all
 
 NODE_BIN := node_modules/.bin
@@ -29,11 +29,20 @@ test-coverage: ## Run unit tests with coverage report
 test-android: ## Run the Kotlin unit tests (needs only a JDK 17+; the wrapper fetches Gradle)
 	cd android/unit-tests && ./gradlew test --console=plain
 
+# Builds the NDK signal handler on the host and checks the reports it writes.
+# Linux only (the handler uses Linux headers): needs gcc, a JDK's jni.h
+# (JAVA_HOME) and python3. Not part of `ci`; CI runs it in the Android job.
+test-android-ndk: ## Run the NDK crash report writer tests (Linux: gcc, JDK, python3)
+	mkdir -p build/android-ndk-tests
+	gcc -std=gnu11 -D_GNU_SOURCE -Wall -Wno-unused-function -I"$$JAVA_HOME/include" -I"$$JAVA_HOME/include/linux" \
+		android/unit-tests/native/signal_handler_test.c -o build/android-ndk-tests/run -ldl
+	build/android-ndk-tests/run
+
 # Like test-android, not part of `ci` (it needs a Swift toolchain); CI runs it
 # in its own job.
 test-ios: ## Run the iOS unit tests (KSCrash-free code; needs only swiftc)
 	mkdir -p build/ios-unit-tests
-	swiftc ios/ScoutCrashReleaseInfo.swift ios/ScoutReportDrain.swift ios-unit-tests/main.swift -o build/ios-unit-tests/run
+	swiftc ios/ScoutCrashReleaseInfo.swift ios/ScoutCrashUserContext.swift ios/ScoutReportDrain.swift ios-unit-tests/main.swift -o build/ios-unit-tests/run
 	build/ios-unit-tests/run
 
 lint: ## Run eslint

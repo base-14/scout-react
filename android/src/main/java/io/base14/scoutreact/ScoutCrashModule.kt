@@ -197,7 +197,15 @@ class ScoutCrashModule : Module() {
     }
 
     AsyncFunction("setSessionContext") { sessionId: String, sessionStartedAt: String ->
+      ScoutCrashContext.current.setSession(sessionId, sessionStartedAt)
       ScoutNdkSignalHandler.setSessionContextIfLoaded(sessionId, sessionStartedAt)
+    }
+
+    // The user.* attributes current now, as JSON: saved with a crash so it is
+    // sent under the user it happened to, not whoever is logged in later.
+    AsyncFunction("setUserContext") { json: String ->
+      ScoutCrashContext.current.setUser(json)
+      ScoutNdkSignalHandler.setUserContextIfLoaded(json)
     }
 
 
@@ -708,6 +716,8 @@ private object ScoutCrashInstaller {
       put("crash.pid", android.os.Process.myPid())
       put("crash.timestamp", System.currentTimeMillis().toString())
       for ((k, v) in ScoutCrashRelease.attributes(release)) put(k, v)
+      // The session and user it crashed under, for a replay on a later launch.
+      for ((k, v) in ScoutCrashContext.current.reportFields()) put(k, v)
     }
     val out = File(dir, "java_${System.currentTimeMillis()}_${Thread.currentThread().id}.json")
     out.writeText(obj.toString())

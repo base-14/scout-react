@@ -142,6 +142,18 @@ export const ATTR = {
   BREADCRUMBS: 'breadcrumbs',
   CRASH_PREVIOUS_SESSION_ID: 'crash.previous_session_id',
   CRASH_STARTED_AT: 'crash.started_at',
+  /**
+   * Set by the native crash writers, never exported: a JSON object of the
+   * `user.*` attributes current when the crash happened. A report sent on a
+   * later launch is credited to that user, not to whoever is logged in then.
+   */
+  CRASH_USER_CONTEXT: 'crash.user_context',
+  /**
+   * Where a replayed crash's `user.*` attributes come from: `crash_time` when
+   * the report saved them, `delivery` when they are the user current at drain
+   * (reports from older SDKs, OS records, unreadable notes).
+   */
+  CRASH_USER_SOURCE: 'crash.user_source',
   CRASH_TIMESTAMP: 'crash.timestamp',
   CRASH_STATUS: 'crash.status',
   CRASH_LAST_SCREEN: 'crash.last_screen',

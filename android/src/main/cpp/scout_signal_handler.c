@@ -34,6 +34,7 @@
 #define SCOUT_MAX_FRAMES 64
 #define SCOUT_MAX_BREADCRUMBS 8192
 #define SCOUT_MAX_FIELD 256
+#define SCOUT_MAX_USER_CONTEXT 4096
 #define SCOUT_BUF_SIZE 32768
 
 static char g_crash_dir[SCOUT_MAX_PATH] = {0};
@@ -59,6 +60,9 @@ static char g_parent_proc_name[SCOUT_MAX_FIELD] = {0};
 static char g_kernel_release[SCOUT_MAX_FIELD] = {0};
 static char g_session_id[SCOUT_MAX_FIELD] = {0};
 static char g_session_started_at[SCOUT_MAX_FIELD] = {0};
+/* The user.* attributes current at the crash, as JSON from the JS side.
+   Written into the report so a crash sent on a later launch keeps its user. */
+static char g_user_context[SCOUT_MAX_USER_CONTEXT] = {0};
 static char g_build_fingerprint[SCOUT_MAX_FIELD] = {0};
 static long g_parent_pid = -1;
 static long g_gid = -1;
@@ -792,6 +796,9 @@ static void scout_signal_action(int sig, siginfo_t *info, void *uap) {
   if (g_session_started_at[0] != '\0') {
     bpos = append_quoted_field(buf, bpos, sizeof(buf), "crash.session_started_at", g_session_started_at);
   }
+  if (g_user_context[0] != '\0') {
+    bpos = append_quoted_field(buf, bpos, sizeof(buf), "crash.user_context", g_user_context);
+  }
 
   /* Report provenance. */
   bpos = append_quoted_field(buf, bpos, sizeof(buf), "crash.report_id", report_id);
@@ -901,6 +908,38 @@ Java_io_base14_scoutreact_ScoutNdkSignalHandler_setBreadcrumbs(JNIEnv *env, jcla
   memcpy(g_breadcrumbs, cstr, len);
   g_breadcrumbs[len] = '\0';
   (*env)->ReleaseStringUTFChars(env, quoted, cstr);
+}
+
+/* Saves the user context whole or not at all: one too large to hold is
+   dropped, since cut JSON cannot be read and the report would then be sent
+   under the user current at that time anyway. The first byte is cleared
+   while the rest is copied, so a crash in between writes no user rather than
+   a mix of two. */
+static void scout_set_user_context(const char *json) {
+  size_t len = json ? strlen(json) : 0;
+  g_user_context[0] = '\0';
+  if (len == 0 || len >= SCOUT_MAX_USER_CONTEXT) return;
+  atomic_signal_fence(memory_order_seq_cst);
+  memcpy(g_user_context + 1, json + 1, len - 1);
+  g_user_context[len] = '\0';
+  atomic_signal_fence(memory_order_seq_cst);
+  g_user_context[0] = json[0];
+}
+
+JNIEXPORT void JNICALL
+Java_io_base14_scoutreact_ScoutNdkSignalHandler_setUserContext(JNIEnv *env, jclass cls, jstring json) {
+  (void)cls;
+  if (!json) {
+    scout_set_user_context(NULL);
+    return;
+  }
+  const char *cstr = (*env)->GetStringUTFChars(env, json, NULL);
+  if (!cstr) {
+    scout_set_user_context(NULL);
+    return;
+  }
+  scout_set_user_context(cstr);
+  (*env)->ReleaseStringUTFChars(env, json, cstr);
 }
 
 static void copy_jstring_field(JNIEnv *env, jstring src, char *dst, size_t cap) {
