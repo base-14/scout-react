@@ -24,10 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the end, anything it reads from your app (a consent flag, say) is read then.
   A value it sets that OpenTelemetry can't export (an object, a `URL`) removes
   the attribute.
-- **A span attribute named `type`, `name`, `message` or `severity` is not shown
-  to `beforeSend`, and is exported as it is.** Those are the event's own
-  fields, so such an attribute shadowed them; on spans `emitSpan` creates, it
-  was also dropped from the export.
+- **With `beforeSend` set, a span attribute named `type`, `name`, `message` or
+  `severity` is not exported.** Those are the event's own fields, so such an
+  attribute shadowed them (a filter checking `event.type === 'span'` saw your
+  value) and couldn't be told apart to redact. The filter now always sees the
+  real fields. Spans `emitSpan` creates already dropped these; spans now
+  filtered for the first time (`startChildSpan`, `withSpan`, `Scout.tracer`)
+  drop them too. Rename them (`db.type`, `error.message`) to keep them.
 - **`Scout.startRootSpan` always returns a recording span.** A page view
   `beforeSend` drops is now dropped when it ends, so `isRecording()` no longer
   tells you it will be dropped.

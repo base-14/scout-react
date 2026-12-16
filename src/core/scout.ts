@@ -1080,11 +1080,12 @@ export class Scout {
     const cb = this._config.beforeSend;
     if (!cb) return { ...current };
     // type, name, message and severity are fields of the event, so a span
-    // attribute with one of those names would shadow them and be stripped
-    // from the result. It isn't shown to the filter and is kept as it is.
+    // attribute with one of those names would shadow them, and the filter
+    // couldn't tell it from them to redact it. Fail safe: it isn't exported.
     const shown: Attributes = {};
     for (const [key, value] of Object.entries(current)) {
-      if (!EVENT_FIELDS.has(key)) shown[key] = value;
+      if (EVENT_FIELDS.has(key)) delete current[key];
+      else shown[key] = value;
     }
     const filtered = applyBeforeSend(cb, 'span', span.name, shown);
     if (!filtered) return null;
@@ -1096,6 +1097,7 @@ export class Scout {
       // Written directly: setAttribute ignores a value OTel can't export,
       // which would leave the unfiltered one in place, and counts a key that
       // replaces a deleted one against the limit the deleted one still holds.
+      // This also skips the provider's spanLimits truncation; none is set.
       if (isAttributeValue(value)) current[key] = value as AttributeValue;
       else delete current[key];
     }

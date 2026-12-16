@@ -201,7 +201,7 @@ describe('beforeSend on spans that stay open', () => {
     expect(http?.attributes[ATTR.HTTP_URL]).toBeUndefined();
   });
 
-  it('keeps app attributes named type, name, message or severity, and shows the filter the real ones', async () => {
+  it('does not export app attributes named type, name, message or severity, and shows the filter the real ones', async () => {
     let seen: any;
     const s = await makeScout({
       beforeSend: (e: any) => {
@@ -212,20 +212,22 @@ describe('beforeSend on spans that stay open', () => {
     s.startChildSpan('checkout', {
       type: 'db',
       name: 'orders',
-      message: 'hi',
+      message: 'bad password for a@b.test',
       severity: 'low',
       keep: 1,
     })?.end();
     expect(seen?.type).toBe('span');
     expect(seen?.name).toBe('checkout');
+    expect(seen?.message).toBeUndefined();
     const checkout = recorder.spans().find((sp) => sp.name === 'checkout');
-    expect(checkout?.attributes).toMatchObject({
-      type: 'db',
-      name: 'orders',
-      message: 'hi',
-      severity: 'low',
-      keep: 1,
-    });
+    expect(checkout?.attributes).toEqual({ keep: 1 });
+  });
+
+  it('exports app attributes named type, name, message or severity when no beforeSend is set', async () => {
+    const s = await makeScout();
+    s.startChildSpan('checkout', { type: 'db', message: 'hi' })?.end();
+    const checkout = recorder.spans().find((sp) => sp.name === 'checkout');
+    expect(checkout?.attributes).toMatchObject({ type: 'db', message: 'hi' });
   });
 
   it('filters a core’s spans with its own beforeSend when another core was created after it', async () => {
