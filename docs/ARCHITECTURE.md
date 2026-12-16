@@ -113,8 +113,8 @@ sequenceDiagram
     participant Inst as Instrumentation<br/>(e.g. tap.ts)
     participant Core as ScoutCore.emitSpan
     participant Sess as SessionManager
-    participant BS as beforeSend
     participant Tracer as OTel Tracer
+    participant BS as BeforeSendSpanProcessor<br/>(beforeSend)
     participant BSP as BatchSpanProcessor
     participant Retry as wrapWithRetry
     participant Exp as OTLPTraceExporter
@@ -127,19 +127,19 @@ sequenceDiagram
         Core-->>Inst: null (no-op)
     else sampled
         Sess-->>Core: true
-        Core->>BS: applyBeforeSend(cb, 'span', name, attrs)
+        Core->>Core: parentCtx = _rootSpan ? trace.setSpan(...) : context.active()
+        Core->>Tracer: startSpan(name, {attributes}, parentCtx)
+        Tracer-->>Core: span
+        Core->>Tracer: span.end()
+        Tracer->>BS: onEnding(span) → applyBeforeSend(cb, 'span', name, every attribute)
         alt user returned null
-            BS-->>Core: null
-            Core-->>Inst: dropped
+            BS-->>Core: dropped (never reaches the exporter)
+            Core-->>Inst: null
         else passed/modified
-            BS-->>Core: { attributes }
-            Core->>Core: parentCtx = _rootSpan ? trace.setSpan(...) : context.active()
-            Core->>Tracer: startSpan(name, {attributes}, parentCtx)
-            Tracer-->>Core: span
-            Core->>Tracer: span.end()
+            BS->>BS: write the returned attributes onto the span
             Core->>Sess: touch() — update lastActiveAt
             Core->>Core: bumpViewCounter(name, attrs) → view.action.count etc.
-            Tracer->>BSP: onEnd(span) (queued)
+            BS->>BSP: onEnd(span) (queued)
             BSP->>Retry: export([spans], cb) (every traceExportIntervalMs)
             Retry->>Exp: originalExport(...)
             alt success
@@ -343,7 +343,7 @@ Four rules that hold for every tracker:
 |---|---|---|
 | **Session lifecycle** | `src/core/session-manager.ts` | Persisted `{id, startedAt, lastActiveAt, sampled, samplingSource}`. 30-min idle → new session ID on resume. `sampled` is decided once, at session creation: the app's per-user value (`userSampling` / `setUserSampling`, stored under `scout.user_sampling`) if set, else `Math.random()*100 < rate`; sticky for the session. User switches rotate while user sampling is in play (`shouldRotateOnIdentityChange`). Log/metric gates also pass for user-"no" sessions (`allowsLogsAndMetrics`); span gates do not. The runtime kill switch (`enabled` / `setEnabled`) suspends the manager (no session held, nothing read or persisted); re-enabling always rotates into a fresh session. The pipeline half lives in `src/core/enabled-gate.ts` (span/log processors drop on end, exporters short-circuit before the network), and `src/core/disabled-periods.ts` records disabled time so native crash reports from it are dropped at drain. |
 | **Breadcrumbs** | `src/core/breadcrumb-manager.ts` | Ring buffer of 20 `{type, message, time}`, persisted on every push. Serialized JSON attached to every `error`, `app_unclean_exit` and `native_crash` span. |
-| **`beforeSend` filtering** | `src/core/before-send.ts` | Runs on every span/metric/log before export. Return `null` to drop, return a modified event to scrub PII. `type` and `name` are read-only — stripped from the result. |
+| **`beforeSend` filtering** | `src/core/before-send.ts`, `src/core/before-send-span-processor.ts` | Runs on every span/metric/log before export; on a span once, when it ends, with every attribute it will be exported with. Return `null` to drop, return a modified event to scrub PII. `type`, `name`, `severity` and `message` are event fields — stripped from the result (with a filter set, a span attribute with one of those names isn't exported). |
 | **PlatformAdapter** | `src/core/platform.ts` + `src/{web,native}/platform.ts` | Six methods: `getItem/setItem/removeItem`, `collectResourceAttributes`, `getConnectionType`, `onConnectivityChange`. Core never imports DOM or RN. |
 | **Soft-loaded peer deps** | `src/native/soft-load.ts` | Wraps `require()` calls so Metro statically detects them, but missing peer deps don't crash and don't pollute the user's error handler. |
 | **Babel plugin** | `babel-plugin/` (RN build-time) | Rewrites JSX `<Pressable onPress={fn}>` to call `globalThis.__scoutTap({componentName, accessibilityLabel, testID, children}, args)` first. The runtime side (`native/instrumentations/tap.ts`) registers `__scoutTap` to call `emitTapSpan`. Falls back to a runtime `React.createElement` / `jsx`-runtime patch when the plugin isn't installed. |

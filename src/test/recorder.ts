@@ -9,6 +9,10 @@ import {
 } from '@opentelemetry/sdk-trace-base';
 import type { Resource } from '@opentelemetry/resources';
 import {
+  BeforeSendSpanProcessor,
+  setSpanFilter,
+} from '../core/before-send-span-processor';
+import {
   InMemoryLogRecordExporter,
   LoggerProvider,
   SimpleLogRecordProcessor,
@@ -31,10 +35,13 @@ export interface Recorder {
 }
 export function makeRecorder(opts: { resource?: Resource } = {}): Recorder {
   trace.disable();
+  setSpanFilter(null);
   metrics.disable();
   logs.disable();
   const spanExporter = new InMemorySpanExporter();
-  const spanProcessors: SpanProcessor[] = [new SimpleSpanProcessor(spanExporter)];
+  const spanProcessors: SpanProcessor[] = [
+    new BeforeSendSpanProcessor(new SimpleSpanProcessor(spanExporter)),
+  ];
   const traceProvider = new BasicTracerProvider({
     ...(opts.resource ? { resource: opts.resource } : {}),
     spanProcessors,

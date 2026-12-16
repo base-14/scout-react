@@ -23,6 +23,7 @@ import {
 import type { BreadcrumbManager } from '../core/breadcrumb-manager';
 import { wrapWithRetry } from '../core/retry-exporter';
 import { createReleaseTracers } from '../core/release-tracers';
+import { BeforeSendSpanProcessor } from '../core/before-send-span-processor';
 import { HeldOtaId } from '../core/ota-id';
 import { createFatalFlush, createGlobalErrorHandler } from './fatal-handler';
 import { buildOfflineWiring } from '../core/offline-wiring';
@@ -201,12 +202,14 @@ export const Scout = {
     );
     const spanProcessors = [
       new GatedSpanProcessor(
-        new BatchSpanProcessor(traceExporter, {
-          scheduledDelayMillis: resolved.traceExportIntervalMs,
-          maxQueueSize: resolved.traceMaxQueueSize,
-          maxExportBatchSize: resolved.traceMaxExportBatchSize,
-          exportTimeoutMillis: resolved.exportTimeoutMs,
-        }),
+        new BeforeSendSpanProcessor(
+          new BatchSpanProcessor(traceExporter, {
+            scheduledDelayMillis: resolved.traceExportIntervalMs,
+            maxQueueSize: resolved.traceMaxQueueSize,
+            maxExportBatchSize: resolved.traceMaxExportBatchSize,
+            exportTimeoutMillis: resolved.exportTimeoutMs,
+          }),
+        ),
         gate,
       ),
     ];

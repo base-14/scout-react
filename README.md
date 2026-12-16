@@ -285,7 +285,7 @@ beforeSend: (event) => {
 },
 ```
 
-`beforeSend` sees the attributes a `screen_view` starts with; values the SDK adds while the page is open (web vitals, scroll depth, page states, custom timings) are not filtered. Dropping a `screen_view` keeps it from being exported; the spans recorded on that screen still share one trace, under a parent that is not exported.
+A span is filtered once, when it ends, with every attribute it will be exported with: on a `screen_view`, the web vitals, scroll depth, page states and custom timings added while the page was open; on an `http.request`, the status code, duration and GraphQL errors; and spans you create with `startChildSpan`, `withSpan` or `Scout.tracer`. It also sees spans other libraries create on the global OpenTelemetry provider, so a filter that keeps only Scout's span names drops those too. With `beforeSend` set, a span attribute named `type`, `name`, `message` or `severity` isn't exported (those are the event's own fields, so the filter couldn't tell it apart to redact it); rename it to keep it. A value OpenTelemetry can't export (an object, a `URL`) removes the attribute. Dropping a `screen_view` keeps it from being exported; the spans recorded on that screen still share one trace, under a parent that is not exported. A first-party `http.request` you drop has already sent its `traceparent`, so your backend's spans for it point to a parent that never arrives; to keep a call out entirely, list it in `ignoreUrlPatterns`. Anything sent to Scout from inside `beforeSend` (a log through a helper, say) is dropped.
 
 ---
 

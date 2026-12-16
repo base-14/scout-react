@@ -5,6 +5,8 @@ import type {
   EventType,
   SeverityText,
 } from './types';
+
+let filtering = false;
 export function applyBeforeSend(
   cb: BeforeSendCallback | undefined,
   type: EventType,
@@ -22,6 +24,11 @@ export function applyBeforeSend(
   if (!cb) {
     return { attributes, ...opts };
   }
+  // A filter that sends to Scout (a log through a helper, say) would filter
+  // that item too, and recurse until the stack overflows. JS is single
+  // threaded, so anything filtered while a filter runs came from inside it:
+  // drop it.
+  if (filtering) return null;
   const event: BeforeSendEvent = {
     type,
     name,
@@ -30,10 +37,13 @@ export function applyBeforeSend(
     ...attributes,
   };
   let result: BeforeSendEvent | null;
+  filtering = true;
   try {
     result = cb(event);
   } catch {
     return { attributes, ...opts };
+  } finally {
+    filtering = false;
   }
   if (!result) return null;
   const { type: _t, name: _n, severity, message, ...rest } = result;
