@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+If you set `beforeSend`, check it against the changes below before upgrading:
+
+- It now also sees spans from `startChildSpan` / `withSpan`, `Scout.tracer`
+  and other libraries; a filter that keeps only Scout's span names drops them.
+- A call you drop by URL has already sent its `traceparent`. To keep a call out
+  of tracing entirely, move it to `ignoreUrlPatterns`.
+- Rename span attributes named `type`, `name`, `message` or `severity`.
+
 ### Changed
 
 - **`beforeSend` runs on a span when it ends, with every attribute it is

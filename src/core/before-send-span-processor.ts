@@ -16,7 +16,9 @@ const outcomes = new WeakMap<object, Attributes | null>();
  * Sets the filter for spans no Scout core claimed (the public tracer, other
  * libraries on the global provider). The core sets it when it is created,
  * after the providers it exports through already exist. Returns a function
- * that clears it, if it is still the one set.
+ * that clears it, if it is still the one set. With two cores, the last one
+ * created sets it; shutting that one down leaves no fallback (the other
+ * core's filter isn't restored), so unclaimed spans go out unfiltered.
  */
 export function setSpanFilter(filter: SpanFilter | null): () => void {
   activeFilter = filter;
