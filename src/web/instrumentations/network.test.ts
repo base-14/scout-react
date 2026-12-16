@@ -224,7 +224,9 @@ describe('installNetworkTracker — XMLHttpRequest', () => {
     expect(span?.attributes[ATTR.HTTP_STATUS_CODE]).toBe(0);
     expect(span?.status.code).toBe(2);
   });
-  it('honours beforeSend dropping an http.request span', async () => {
+  // beforeSend runs when the call ends, after the request went out with its
+  // traceparent: the span isn't exported, so that parent never arrives.
+  it('honours beforeSend dropping an http.request span, after its traceparent went out', async () => {
     dispose();
     const filtered = new Scout(
       {
@@ -243,7 +245,7 @@ describe('installNetworkTracker — XMLHttpRequest', () => {
     xhr.status = 200;
     xhr.dispatch('loadend');
     expect(recorder.spans().some((s) => s.name === SPAN.HTTP_REQUEST)).toBe(false);
-    expect(xhr.headers.traceparent).toBeUndefined();
+    expect(xhr.headers.traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
   });
 });
 

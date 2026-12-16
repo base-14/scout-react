@@ -225,7 +225,7 @@ The SDK always stamps **`scout.react.version`** on every span, metric and log, o
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `beforeSend` | `(event) => event \| null` | `undefined` | Runs on every span/metric/log before export, `screen_view` included. Return `null` to drop the event entirely. Mutate the passed object to redact PII (`delete event['enduser.email']`). |
+| `beforeSend` | `(event) => event \| null` | `undefined` | Runs on every span/metric/log before export, `screen_view` included; on a span once, when it ends, so it sees attributes added after it started (web vitals, HTTP status). Return `null` to drop the event entirely. Mutate the passed object to redact PII (`delete event['enduser.email']`). |
 
 ## Debug
 

@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`beforeSend` runs on a span when it ends, with every attribute it is
+  exported with.** It ran when a span started, so a span that stays open was
+  exported with values the filter never saw: on `screen_view`, the web vitals
+  (including `web.vital.lcp.resource_url`), scroll depth, page states and
+  custom timings added while the page was open; on `http.request`, the status
+  code, duration, resource timings and GraphQL errors. Spans created with
+  `startChildSpan` / `withSpan` were not filtered at all; now they are. Spans
+  created and ended in one step (taps, errors, vitals) are filtered as before.
+  The filter still runs once per span, and what it returns is what is exported
+  and what the WebView bridge relays. A filter can now drop calls by status
+  (`event['http.response.status_code'] === 404`).
+- **A first-party `http.request` dropped by `beforeSend` has already sent its
+  `traceparent`.** The filter now runs after the response, so the header has
+  gone out; your backend's spans for that call point to a parent that never
+  arrives. To keep a call out of tracing entirely, list it in
+  `ignoreUrlPatterns`. `Scout.startTrackedSpan` no longer returns `null` for a
+  span `beforeSend` will drop.
+- **Anything sent to Scout from inside `beforeSend` is dropped.** A filter that
+  logs, or emits a span, through Scout recursed until the stack overflowed.
+
 ## [0.1.28] - 2026-12-15
 
 ### Added

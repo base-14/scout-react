@@ -9,9 +9,9 @@ import {
   type Histogram,
   type UpDownCounter,
   SpanStatusCode,
-  TraceFlags,
 } from '@opentelemetry/api';
 import { logs, type Logger as OtelLogger } from '@opentelemetry/api-logs';
+import type { Span as SdkSpan } from '@opentelemetry/sdk-trace-base';
 import {
   encodeCauses,
   ERROR_STACK_MAX_LEN,
@@ -23,6 +23,7 @@ import { isSdkOriginStack } from './sdk-origin';
 import { SPAN, BREADCRUMB_TYPE, ERROR_CLASS_SPANS } from './spans';
 import { METRIC } from './metrics';
 import { applyBeforeSend } from './before-send';
+import { setSpanFilter } from './before-send-span-processor';
 import { BreadcrumbManager } from './breadcrumb-manager';
 import {
   SessionManager,
@@ -35,7 +36,7 @@ import { resolveConfig, type ResolvedConfig, type ScoutConfig } from './config';
 import type { PlatformAdapter } from './platform';
 import type { Attributes, AttributeValue, SeverityText } from './types';
 import { SCOPE_NAME, SCOPE_VERSION } from './scope';
-import { randomHex, uuidv4 } from './uuid';
+import { uuidv4 } from './uuid';
 import { normalizeOtaId } from './ota-id';
 import type { Release, ReleaseTracers } from './release-tracers';
 import { DisabledPeriods, crashHappenedWhileDisabled } from './disabled-periods';
@@ -183,8 +184,11 @@ export class Scout {
   processStartedAtMs: number | null = null;
   private readonly _serviceVersionIsExplicit: boolean;
   private _releaseTracers: ReleaseTracers | null = null;
+  /** What `beforeSend` let a span export with, or null when it dropped it. */
+  private readonly _sentAttributes = new WeakMap<object, Attributes | null>();
   constructor(config: ScoutConfig, platform: PlatformAdapter) {
     this._config = resolveConfig(config);
+    setSpanFilter((span) => this.filterEndingSpan(span));
     this._otaId = this._config.otaId;
     this._serviceVersionIsExplicit = config.serviceVersion !== undefined;
     this.platform = platform;
@@ -474,20 +478,12 @@ export class Scout {
     const bypassForErrors =
       this._config.alwaysCaptureErrors && ERROR_CLASS_SPANS.has(name);
     if (!bypassForErrors && !this.session.isSampled) return null;
-    const filtered = applyBeforeSend(this._config.beforeSend, 'span', name, {
-      ...attributes,
-      ...this.commonAttributes(),
+    // beforeSend runs when it ends. A root it drops is still recorded while
+    // the screen is open, so the screen's other spans share its trace; only
+    // the root isn't exported.
+    const span = this.tracer.startSpan(name, {
+      attributes: toOtelAttrs({ ...attributes, ...this.commonAttributes() }),
     });
-    // A dropped root still has to exist: the screen's other spans parent on
-    // it. A non-recording span gives them a trace to share and is never
-    // exported.
-    const span = filtered
-      ? this.tracer.startSpan(name, { attributes: toOtelAttrs(filtered.attributes) })
-      : trace.wrapSpanContext({
-          traceId: randomHex(16),
-          spanId: randomHex(8),
-          traceFlags: TraceFlags.SAMPLED,
-        });
     this.setRootSpan(span);
     return span;
   }
@@ -950,8 +946,6 @@ export class Scout {
     if (bypassForErrors && !this.session.isSampled) {
       attributes = { ...attributes, [ATTR.SESSION_SAMPLED]: 'false' };
     }
-    const filtered = applyBeforeSend(this._config.beforeSend, 'span', name, attributes);
-    if (!filtered) return null;
     let span: Span;
     try {
       const releaseTracer = opts.release ? this._releaseTracers?.(opts.release) : null;
@@ -966,7 +960,7 @@ export class Scout {
         name,
         {
           startTime: opts.startTime,
-          attributes: toOtelAttrs(filtered.attributes),
+          attributes: toOtelAttrs(attributes),
         },
         parentCtx,
       );
@@ -978,14 +972,16 @@ export class Scout {
       span.setStatus({ code: SpanStatusCode.ERROR });
     }
     span.end(opts.endTime);
-    this.debug('emit', name, filtered.attributes[ATTR.SCREEN_NAME] ?? '(no-screen)');
+    const sent = this.sentAttributes(span, attributes);
+    if (!sent) return null;
+    this.debug('emit', name, sent[ATTR.SCREEN_NAME] ?? '(no-screen)');
     this.session.touch();
-    this.bumpViewCounter(name, filtered.attributes);
+    this.bumpViewCounter(name, sent);
     if (this._webViewBridgeSend) {
       try {
         this._webViewBridgeSend({
           type: name,
-          attributes: filtered.attributes,
+          attributes: sent,
           timestamp_ms: Date.now(),
         });
       } catch {}
@@ -994,21 +990,23 @@ export class Scout {
   }
   /**
    * Starts a span the caller ends later, with the same `beforeSend` filtering,
-   * sampling and view-counter bookkeeping `emitSpan` applies.
+   * sampling and view-counter bookkeeping `emitSpan` applies. `beforeSend`
+   * runs when it ends, so it sees what the caller adds then (status,
+   * duration).
    *
    * `emitSpan` creates and ends a span in one call, so it cannot serve callers
    * that need the span's ids *before* the work finishes. W3C trace context is
    * the motivating case: `traceparent` must go out with the request, while the
    * status and duration are only known once it comes back.
    *
-   * Returns null when the span is sampled out or dropped by `beforeSend` — and
-   * that null is meaningful: callers must not inject a `traceparent` for a span
-   * that will never be exported, or the backend sees a dangling parent.
+   * Returns null when the span is sampled out — and that null is meaningful:
+   * callers must not inject a `traceparent` for a span that will never be
+   * exported, or the backend sees a dangling parent. A span `beforeSend` drops
+   * when it ends has already sent its `traceparent`; that parent never
+   * arrives.
    */
   startTrackedSpan(name: string, attributes: Attributes = {}): TrackedSpan | null {
     if (!this._enabled || !this.session.isSampled) return null;
-    const filtered = applyBeforeSend(this._config.beforeSend, 'span', name, attributes);
-    if (!filtered) return null;
     let span: Span;
     try {
       const parentCtx =
@@ -1017,14 +1015,14 @@ export class Scout {
           : context.active();
       span = this.tracer.startSpan(
         name,
-        { attributes: toOtelAttrs(filtered.attributes) },
+        { attributes: toOtelAttrs(attributes) },
         parentCtx,
       );
     } catch (e) {
       this.debug('startTrackedSpan failed', e);
       return null;
     }
-    const recorded: Attributes = { ...filtered.attributes };
+    const recorded: Attributes = { ...attributes };
     return {
       span,
       traceparent: () => {
@@ -1044,13 +1042,15 @@ export class Scout {
           // Disabled since it started: the span processor drops it, and
           // nothing here may touch the session or the bridge.
           if (!this._enabled) return;
-          this.debug('emit', name, recorded[ATTR.SCREEN_NAME] ?? '(no-screen)');
+          const sent = this.sentAttributes(span, recorded);
+          if (!sent) return;
+          this.debug('emit', name, sent[ATTR.SCREEN_NAME] ?? '(no-screen)');
           this.session.touch();
-          this.bumpViewCounter(name, recorded);
+          this.bumpViewCounter(name, sent);
           if (this._webViewBridgeSend) {
             this._webViewBridgeSend({
               type: name,
-              attributes: recorded,
+              attributes: sent,
               timestamp_ms: Date.now(),
             });
           }
@@ -1059,6 +1059,34 @@ export class Scout {
         }
       },
     };
+  }
+  /**
+   * Runs `beforeSend` on a span as it ends (`BeforeSendSpanProcessor` calls
+   * it) and writes what it returns back onto the span. False drops it.
+   */
+  private filterEndingSpan(span: SdkSpan): boolean {
+    const cb = this._config.beforeSend;
+    if (!cb) return true;
+    const current = span.attributes as Record<string, unknown>;
+    const filtered = applyBeforeSend(cb, 'span', span.name, { ...current } as Attributes);
+    if (!filtered) {
+      this._sentAttributes.set(span, null);
+      return false;
+    }
+    const next = toOtelAttrs(filtered.attributes);
+    for (const key of Object.keys(current)) {
+      if (next[key] == null) delete current[key];
+    }
+    for (const [key, value] of Object.entries(next)) {
+      if (value != null && current[key] !== value) span.setAttribute(key, value);
+    }
+    this._sentAttributes.set(span, filtered.attributes);
+    return true;
+  }
+  /** The attributes an ended span was sent with, or null if `beforeSend` dropped it. */
+  private sentAttributes(span: Span, recorded: Attributes): Attributes | null {
+    const sent = this._sentAttributes.get(span);
+    return sent === undefined ? recorded : sent;
   }
   private bumpViewCounter(spanName: string, attributes: Attributes): void {
     const screen = attributes[ATTR.SCREEN_NAME] ?? this._runtimeAttrs[ATTR.SCREEN_NAME];

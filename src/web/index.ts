@@ -21,6 +21,7 @@ import { Scout as ScoutCore, type WebViewBridgeOptions } from '../core/scout';
 import { resolveConfig, resolveEndpoint, type ScoutConfig } from '../core/config';
 import { wrapWithRetry } from '../core/retry-exporter';
 import { GatedSpanExporter } from '../core/gated-span-exporter';
+import { BeforeSendSpanProcessor } from '../core/before-send-span-processor';
 import { buildOfflineWiring } from '../core/offline-wiring';
 import {
   EnabledGate,
@@ -132,12 +133,14 @@ export const Scout = {
       resource,
       spanProcessors: [
         new GatedSpanProcessor(
-          new BatchSpanProcessor(gatedTraceExporter, {
-            scheduledDelayMillis: resolved.traceExportIntervalMs,
-            maxQueueSize: resolved.traceMaxQueueSize,
-            maxExportBatchSize: resolved.traceMaxExportBatchSize,
-            exportTimeoutMillis: resolved.exportTimeoutMs,
-          }),
+          new BeforeSendSpanProcessor(
+            new BatchSpanProcessor(gatedTraceExporter, {
+              scheduledDelayMillis: resolved.traceExportIntervalMs,
+              maxQueueSize: resolved.traceMaxQueueSize,
+              maxExportBatchSize: resolved.traceMaxExportBatchSize,
+              exportTimeoutMillis: resolved.exportTimeoutMs,
+            }),
+          ),
           gate,
         ),
       ],
