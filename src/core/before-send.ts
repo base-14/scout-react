@@ -5,6 +5,7 @@ import type {
   EventType,
   SeverityText,
 } from './types';
+
 let filtering = false;
 export function applyBeforeSend(
   cb: BeforeSendCallback | undefined,

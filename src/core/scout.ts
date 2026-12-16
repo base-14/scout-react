@@ -11,6 +11,7 @@ import {
   SpanStatusCode,
 } from '@opentelemetry/api';
 import { logs, type Logger as OtelLogger } from '@opentelemetry/api-logs';
+import { isAttributeValue } from '@opentelemetry/core';
 import type { Span as SdkSpan } from '@opentelemetry/sdk-trace-base';
 import {
   encodeCauses,
@@ -23,7 +24,12 @@ import { isSdkOriginStack } from './sdk-origin';
 import { SPAN, BREADCRUMB_TYPE, ERROR_CLASS_SPANS } from './spans';
 import { METRIC } from './metrics';
 import { applyBeforeSend } from './before-send';
-import { setSpanFilter } from './before-send-span-processor';
+import {
+  claimSpan,
+  sentAttributesOf,
+  setSpanFilter,
+  type SpanFilter,
+} from './before-send-span-processor';
 import { BreadcrumbManager } from './breadcrumb-manager';
 import {
   SessionManager,
@@ -184,11 +190,12 @@ export class Scout {
   processStartedAtMs: number | null = null;
   private readonly _serviceVersionIsExplicit: boolean;
   private _releaseTracers: ReleaseTracers | null = null;
-  /** What `beforeSend` let a span export with, or null when it dropped it. */
-  private readonly _sentAttributes = new WeakMap<object, Attributes | null>();
+  /** Runs `beforeSend` on this core's spans as they end. */
+  private readonly _spanFilter: SpanFilter = (span) => this.filterEndingSpan(span);
+  private readonly _clearSpanFilter: () => void;
   constructor(config: ScoutConfig, platform: PlatformAdapter) {
     this._config = resolveConfig(config);
-    setSpanFilter((span) => this.filterEndingSpan(span));
+    this._clearSpanFilter = setSpanFilter(this._spanFilter);
     this._otaId = this._config.otaId;
     this._serviceVersionIsExplicit = config.serviceVersion !== undefined;
     this.platform = platform;
@@ -484,6 +491,7 @@ export class Scout {
     const span = this.tracer.startSpan(name, {
       attributes: toOtelAttrs({ ...attributes, ...this.commonAttributes() }),
     });
+    claimSpan(span, this._spanFilter);
     this.setRootSpan(span);
     return span;
   }
@@ -964,6 +972,7 @@ export class Scout {
         },
         parentCtx,
       );
+      claimSpan(span, this._spanFilter);
     } catch (e) {
       this.debug('emitSpan failed', e);
       return null;
@@ -1018,6 +1027,7 @@ export class Scout {
         { attributes: toOtelAttrs(attributes) },
         parentCtx,
       );
+      claimSpan(span, this._spanFilter);
     } catch (e) {
       this.debug('startTrackedSpan failed', e);
       return null;
@@ -1062,30 +1072,38 @@ export class Scout {
   }
   /**
    * Runs `beforeSend` on a span as it ends (`BeforeSendSpanProcessor` calls
-   * it) and writes what it returns back onto the span. False drops it.
+   * it), writes what it returns back onto the span and returns the attributes
+   * the span is exported with; null drops it.
    */
-  private filterEndingSpan(span: SdkSpan): boolean {
+  private filterEndingSpan(span: SdkSpan): Attributes | null {
+    const current = span.attributes as Record<string, AttributeValue>;
     const cb = this._config.beforeSend;
-    if (!cb) return true;
-    const current = span.attributes as Record<string, unknown>;
-    const filtered = applyBeforeSend(cb, 'span', span.name, { ...current } as Attributes);
-    if (!filtered) {
-      this._sentAttributes.set(span, null);
-      return false;
+    if (!cb) return { ...current };
+    // type, name, message and severity are fields of the event, so a span
+    // attribute with one of those names would shadow them and be stripped
+    // from the result. It isn't shown to the filter and is kept as it is.
+    const shown: Attributes = {};
+    for (const [key, value] of Object.entries(current)) {
+      if (!EVENT_FIELDS.has(key)) shown[key] = value;
     }
-    const next = toOtelAttrs(filtered.attributes);
-    for (const key of Object.keys(current)) {
-      if (next[key] == null) delete current[key];
+    const filtered = applyBeforeSend(cb, 'span', span.name, shown);
+    if (!filtered) return null;
+    for (const key of Object.keys(shown)) {
+      if (filtered.attributes[key] == null) delete current[key];
     }
-    for (const [key, value] of Object.entries(next)) {
-      if (value != null && current[key] !== value) span.setAttribute(key, value);
+    for (const [key, value] of Object.entries(filtered.attributes)) {
+      if (EVENT_FIELDS.has(key) || current[key] === value) continue;
+      // Written directly: setAttribute ignores a value OTel can't export,
+      // which would leave the unfiltered one in place, and counts a key that
+      // replaces a deleted one against the limit the deleted one still holds.
+      if (isAttributeValue(value)) current[key] = value as AttributeValue;
+      else delete current[key];
     }
-    this._sentAttributes.set(span, filtered.attributes);
-    return true;
+    return { ...current };
   }
   /** The attributes an ended span was sent with, or null if `beforeSend` dropped it. */
   private sentAttributes(span: Span, recorded: Attributes): Attributes | null {
-    const sent = this._sentAttributes.get(span);
+    const sent = sentAttributesOf(span);
     return sent === undefined ? recorded : sent;
   }
   private bumpViewCounter(spanName: string, attributes: Attributes): void {
@@ -1133,6 +1151,7 @@ export class Scout {
     const span = this.tracer.startSpan(name, {
       attributes: toOtelAttrs({ ...attributes, ...this.commonAttributes() }),
     });
+    claimSpan(span, this._spanFilter);
     const ctx = trace.setSpan(context.active(), span);
     return context.with(ctx, () => fn(span));
   }
@@ -1142,11 +1161,13 @@ export class Scout {
       const parentCtx = this._rootSpan
         ? trace.setSpan(context.active(), this._rootSpan)
         : context.active();
-      return this.tracer.startSpan(
+      const span = this.tracer.startSpan(
         name,
         { attributes: toOtelAttrs(attributes) },
         parentCtx,
       );
+      claimSpan(span, this._spanFilter);
+      return span;
     } catch (e) {
       this.debug('startChildSpan failed', e);
       return null;
@@ -1234,6 +1255,7 @@ export class Scout {
     }
   }
   shutdown(): Promise<void> {
+    this._clearSpanFilter();
     return Promise.resolve();
   }
   private debug(...args: unknown[]): void {
@@ -1242,6 +1264,8 @@ export class Scout {
     }
   }
 }
+/** Keys `beforeSend` reads as event fields, not attributes. */
+const EVENT_FIELDS = new Set(['type', 'name', 'message', 'severity']);
 function toOtelAttrs(a: Attributes): Record<string, any> {
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(a)) {

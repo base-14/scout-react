@@ -3,6 +3,15 @@ import { Scout } from './scout';
 import { ATTR } from './attributes';
 import { SPAN } from './spans';
 import { makeRecorder, memoryPlatform, type Recorder } from '../test/recorder';
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from '@opentelemetry/sdk-trace-base';
+import { BeforeSendSpanProcessor } from './before-send-span-processor';
+import { EnabledGate, GatedSpanProcessor } from './enabled-gate';
+import { METRIC } from './metrics';
+import { SCOPE_NAME, SCOPE_VERSION } from './scope';
 
 async function makeScout(overrides: Record<string, unknown> = {}) {
   const s = new Scout(
@@ -173,5 +182,156 @@ describe('beforeSend on spans that stay open', () => {
     expect(recorder.spans().map((sp) => sp.name)).toEqual([SPAN.USER_INTERACTION]);
     expect(recorder.logs().map((l) => l.body)).not.toContain('from inside beforeSend');
     expect(calls).toBe(1);
+  });
+
+  it('removes a value beforeSend replaced with one OTel cannot export, instead of keeping the original', async () => {
+    const s = await makeScout({
+      beforeSend: (e: any) => {
+        const url = new URL(e[ATTR.HTTP_URL]);
+        url.search = '';
+        e[ATTR.HTTP_URL] = url;
+        return e;
+      },
+    });
+    s.startTrackedSpan(SPAN.HTTP_REQUEST, {
+      [ATTR.HTTP_URL]: 'https://api.test/x?token=t',
+    })?.end();
+    const http = recorder.spans().find((sp) => sp.name === SPAN.HTTP_REQUEST);
+    expect(http).toBeDefined();
+    expect(http?.attributes[ATTR.HTTP_URL]).toBeUndefined();
+  });
+
+  it('keeps app attributes named type, name, message or severity, and shows the filter the real ones', async () => {
+    let seen: any;
+    const s = await makeScout({
+      beforeSend: (e: any) => {
+        if (e.name === 'checkout') seen = { ...e };
+        return e;
+      },
+    });
+    s.startChildSpan('checkout', {
+      type: 'db',
+      name: 'orders',
+      message: 'hi',
+      severity: 'low',
+      keep: 1,
+    })?.end();
+    expect(seen?.type).toBe('span');
+    expect(seen?.name).toBe('checkout');
+    const checkout = recorder.spans().find((sp) => sp.name === 'checkout');
+    expect(checkout?.attributes).toMatchObject({
+      type: 'db',
+      name: 'orders',
+      message: 'hi',
+      severity: 'low',
+      keep: 1,
+    });
+  });
+
+  it('filters a core’s spans with its own beforeSend when another core was created after it', async () => {
+    const sent: any[] = [];
+    const a = await makeScout({ beforeSend: stripQuery });
+    a.setWebViewBridge({ send: (p: any) => sent.push(p) });
+    await makeScout();
+    a.emitSpan(SPAN.USER_INTERACTION, { 'user.email': 'a@b.test' });
+    const tap = recorder.spans().find((sp) => sp.name === SPAN.USER_INTERACTION);
+    expect(tap?.attributes['user.email']).toBeUndefined();
+    expect(
+      sent.find((p) => p.type === SPAN.USER_INTERACTION)?.attributes['user.email'],
+    ).toBeUndefined();
+  });
+
+  it('exports a key a filter adds in place of one it removed, even at the attribute limit', async () => {
+    const s = await makeScout({
+      beforeSend: (e: any) => {
+        if (e.name !== 'big') return e;
+        delete e.k0;
+        e.k0_hash = 'h';
+        return e;
+      },
+    });
+    const attrs: Record<string, number> = {};
+    for (let i = 0; i < 128; i++) attrs[`k${i}`] = i;
+    s.startChildSpan('big', attrs)?.end();
+    const big = recorder.spans().find((sp) => sp.name === 'big');
+    expect(big?.attributes.k0).toBeUndefined();
+    expect(big?.attributes.k0_hash).toBe('h');
+  });
+
+  it('exports a span unchanged when beforeSend throws, as it does for other items', async () => {
+    const s = await makeScout({
+      beforeSend: () => {
+        throw new Error('bad filter');
+      },
+    });
+    s.startTrackedSpan(SPAN.HTTP_REQUEST, {
+      [ATTR.HTTP_URL]: 'https://api.test/x',
+    })?.end();
+    expect(
+      recorder.spans().find((sp) => sp.name === SPAN.HTTP_REQUEST)?.attributes[
+        ATTR.HTTP_URL
+      ],
+    ).toBe('https://api.test/x');
+  });
+
+  it('does not count a span beforeSend drops in the view counters', async () => {
+    const s = await makeScout({
+      beforeSend: (e: any) => (e.name === SPAN.USER_INTERACTION ? null : e),
+    });
+    s.startRootSpan(SPAN.SCREEN_VIEW, { [ATTR.SCREEN_NAME]: '/a' });
+    s.emitSpan(SPAN.USER_INTERACTION, {});
+    const names = (await recorder.metrics()).flatMap((rm) =>
+      rm.scopeMetrics.flatMap((sm) =>
+        sm.metrics.filter((m) => m.dataPoints.length > 0).map((m) => m.descriptor.name),
+      ),
+    );
+    expect(names).not.toContain(METRIC.VIEW_ACTION_COUNT);
+  });
+
+  it('relays the attributes a span is exported with, whether or not beforeSend is set', async () => {
+    const sent: any[] = [];
+    const s = await makeScout();
+    s.setWebViewBridge({ send: (p: any) => sent.push(p) });
+    const tracked = s.startTrackedSpan(SPAN.HTTP_REQUEST, {
+      [ATTR.HTTP_URL]: 'https://api.test/x',
+    });
+    tracked?.span.setAttributes({ [ATTR.HTTP_STATUS_CODE]: 200 });
+    tracked?.end();
+    expect(
+      sent.find((p) => p.type === SPAN.HTTP_REQUEST)?.attributes[ATTR.HTTP_STATUS_CODE],
+    ).toBe(200);
+  });
+});
+
+// The order the SDK builds: the kill switch gate, then beforeSend, then export.
+describe('BeforeSendSpanProcessor behind the kill switch gate', () => {
+  it('does not run beforeSend on a span that ends while RUM is off', async () => {
+    makeRecorder();
+    let calls = 0;
+    await makeScout({
+      beforeSend: (e: any) => {
+        calls++;
+        return e.name === 'drop' ? null : e;
+      },
+    });
+    const source = { enabled: false };
+    const gate = new EnabledGate(false);
+    gate.bind(source);
+    const exporter = new InMemorySpanExporter();
+    const tracer = new BasicTracerProvider({
+      spanProcessors: [
+        new GatedSpanProcessor(
+          new BeforeSendSpanProcessor(new SimpleSpanProcessor(exporter)),
+          gate,
+        ),
+      ],
+    }).getTracer(SCOPE_NAME, SCOPE_VERSION);
+    tracer.startSpan('off').end();
+    expect(calls).toBe(0);
+    source.enabled = true;
+    tracer.startSpan('keep').end();
+    tracer.startSpan('drop').end();
+    expect(calls).toBe(2);
+    expect(exporter.getFinishedSpans().map((sp) => sp.name)).toEqual(['keep']);
   });
 });

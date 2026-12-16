@@ -1,18 +1,41 @@
 import type { Context } from '@opentelemetry/api';
 import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace-base';
-
-/** Filters a span as it ends; false drops it. */
-export type SpanFilter = (span: Span) => boolean;
-
-let activeFilter: SpanFilter | null = null;
+import type { Attributes } from './types';
 
 /**
- * Sets the filter every `BeforeSendSpanProcessor` runs. The Scout core sets
- * it when it is created, after the providers it exports through already
- * exist; null clears it.
+ * Filters a span as it ends: returns the attributes it is exported with, or
+ * null to drop it.
  */
-export function setSpanFilter(filter: SpanFilter | null): void {
+export type SpanFilter = (span: Span) => Attributes | null;
+
+let activeFilter: SpanFilter | null = null;
+const owners = new WeakMap<object, SpanFilter>();
+const outcomes = new WeakMap<object, Attributes | null>();
+
+/**
+ * Sets the filter for spans no Scout core claimed (the public tracer, other
+ * libraries on the global provider). The core sets it when it is created,
+ * after the providers it exports through already exist. Returns a function
+ * that clears it, if it is still the one set.
+ */
+export function setSpanFilter(filter: SpanFilter | null): () => void {
   activeFilter = filter;
+  return () => {
+    if (activeFilter === filter) activeFilter = null;
+  };
+}
+
+/** Filters `span` with `filter` when it ends, whichever core set the default. */
+export function claimSpan(span: object, filter: SpanFilter): void {
+  owners.set(span, filter);
+}
+
+/**
+ * The attributes an ended span was exported with, null if it was dropped, or
+ * undefined if no filter ran on it (it never recorded, or no core is set).
+ */
+export function sentAttributesOf(span: object): Attributes | null | undefined {
+  return outcomes.get(span);
 }
 
 /**
@@ -35,9 +58,14 @@ export class BeforeSendSpanProcessor implements SpanProcessor {
   }
 
   onEnding(span: Span): void {
-    if (activeFilter && !activeFilter(span)) {
-      this.dropped.add(span);
-      return;
+    const filter = owners.get(span) ?? activeFilter;
+    if (filter) {
+      const sent = filter(span);
+      outcomes.set(span, sent);
+      if (!sent) {
+        this.dropped.add(span);
+        return;
+      }
     }
     this.inner.onEnding?.(span);
   }

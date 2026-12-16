@@ -15,11 +15,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (including `web.vital.lcp.resource_url`), scroll depth, page states and
   custom timings added while the page was open; on `http.request`, the status
   code, duration, resource timings and GraphQL errors. Spans created with
-  `startChildSpan` / `withSpan` were not filtered at all; now they are. Spans
-  created and ended in one step (taps, errors, vitals) are filtered as before.
-  The filter still runs once per span, and what it returns is what is exported
-  and what the WebView bridge relays. A filter can now drop calls by status
-  (`event['http.response.status_code'] === 404`).
+  `startChildSpan` / `withSpan`, through `Scout.tracer`, or by another library
+  on the global OpenTelemetry provider were not filtered at all; now they are.
+  Spans created and ended in one step (taps, errors, vitals) are filtered as
+  before. The filter still runs once per span, and what it returns is what is
+  exported and what the WebView bridge relays. A filter can now drop calls by
+  status (`event['http.response.status_code'] === 404`). Because it runs at
+  the end, anything it reads from your app (a consent flag, say) is read then.
+  A value it sets that OpenTelemetry can't export (an object, a `URL`) removes
+  the attribute.
+- **A span attribute named `type`, `name`, `message` or `severity` is not shown
+  to `beforeSend`, and is exported as it is.** Those are the event's own
+  fields, so such an attribute shadowed them; on spans `emitSpan` creates, it
+  was also dropped from the export.
+- **`Scout.startRootSpan` always returns a recording span.** A page view
+  `beforeSend` drops is now dropped when it ends, so `isRecording()` no longer
+  tells you it will be dropped.
+- **The WebView bridge relays every attribute a span is exported with**,
+  including those set on `tracked.span` after it started, whether or not
+  `beforeSend` is set.
 - **A first-party `http.request` dropped by `beforeSend` has already sent its
   `traceparent`.** The filter now runs after the response, so the header has
   gone out; your backend's spans for that call point to a parent that never
@@ -27,7 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ignoreUrlPatterns`. `Scout.startTrackedSpan` no longer returns `null` for a
   span `beforeSend` will drop.
 - **Anything sent to Scout from inside `beforeSend` is dropped.** A filter that
-  logs, or emits a span, through Scout recursed until the stack overflowed.
+  logs, or emits a span, through Scout recursed until the stack overflowed. A
+  span the filter ends itself is dropped too; work it starts asynchronously
+  isn't affected.
 
 ## [0.1.28] - 2026-12-15
 
