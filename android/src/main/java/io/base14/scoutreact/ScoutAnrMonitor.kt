@@ -99,6 +99,8 @@ internal class ScoutAnrMonitor(
   private var wasJsPaused = false
   /** After a resume with no JS hang open, JS silence counts from here. */
   private var jsBaselineMs = Long.MIN_VALUE
+  /** [mainBlockedTotalMs] when [jsBaselineMs] was set. */
+  private var jsBaselineMainBlocked = 0L
 
   /**
    * How much older than main's last answer the JS heartbeat may be before
@@ -150,8 +152,16 @@ internal class ScoutAnrMonitor(
     // A main hang stops the JS heartbeat too (its timer runs off main's
     // frames), so only a JS heartbeat already stale when main last answered
     // says the JS thread was stuck as well.
-    val jsStaleBeforeMain = !jsPaused && mainHeartbeatMs - jsHeartbeatMs > jsStaleSlackMs
-    sample(main, mainElapsed, nowMs, mainHeartbeatMs, events, jsStaleBeforeMain)
+    if (!jsPaused && wasJsPaused && !js.detector.inHang) {
+      // Back from the background with no JS hang open: the time away was not
+      // silence. JS is judged from now, as if it had just answered.
+      jsBaselineMs = nowMs
+      jsBaselineMainBlocked = mainBlockedTotalMs
+    }
+    // When the JS thread last answered, or the resume since which it counts.
+    val jsSince = maxOf(jsHeartbeatMs, jsBaselineMs)
+    val jsStaleBeforeMain = !jsPaused && mainHeartbeatMs - jsSince > jsStaleSlackMs
+    sample(main, mainElapsed, nowMs, mainHeartbeatMs, events, jsStaleBeforeMain, main.mainBlockedAtHeartbeat)
     if (jsPaused) {
       if (!wasJsPaused) {
         // A JS hang already detected stays a hang: reported as it stands,
@@ -163,18 +173,14 @@ internal class ScoutAnrMonitor(
         if (!js.detector.inHang) js.detector.reset()
       }
     } else {
-      if (wasJsPaused && !js.detector.inHang) {
-        // Back from the background with no hang open: the time away was not
-        // silence. Count from now until JS answers again.
-        jsBaselineMs = nowMs
-      }
       // A hang carried over the pause keeps its old heartbeat and stays
-      // reported; the next heartbeat ends it.
-      val since = maxOf(jsHeartbeatMs, jsBaselineMs)
-      val jsRaw = (nowMs - since - frozenSince(js, since)).coerceAtLeast(0L)
-      val blocked = if (since == jsHeartbeatMs) mainBlockedTotalMs - js.mainBlockedAtHeartbeat else 0L
-      val jsElapsed = (jsRaw - blocked).coerceAtLeast(0L)
-      sample(js, jsElapsed, nowMs, jsHeartbeatMs, events, false)
+      // reported; the next heartbeat ends it. Main-blocked time is charged
+      // from the same point the silence is counted from.
+      val fromBaseline = jsSince != jsHeartbeatMs
+      val blockedAtSince = if (fromBaseline) jsBaselineMainBlocked else js.mainBlockedAtHeartbeat
+      val jsRaw = (nowMs - jsSince - frozenSince(js, jsSince)).coerceAtLeast(0L)
+      val jsElapsed = (jsRaw - (mainBlockedTotalMs - blockedAtSince)).coerceAtLeast(0L)
+      sample(js, jsElapsed, nowMs, jsSince, events, false, blockedAtSince)
     }
     wasJsPaused = jsPaused
     return events
@@ -203,6 +209,7 @@ internal class ScoutAnrMonitor(
     heartbeatMs: Long,
     events: MutableList<Event>,
     jsAlsoUnresponsive: Boolean,
+    mainBlockedAtStart: Long,
   ) {
     val wasInHang = t.detector.inHang
     // In the grace window after a stall a new hang is not opened, but an open
@@ -211,7 +218,7 @@ internal class ScoutAnrMonitor(
     if (!wasInHang && inGrace) return
     if (t.detector.onSample(elapsed)) {
       t.hangStartMs = heartbeatMs
-      t.hangMainBlockedAtStart = t.mainBlockedAtHeartbeat
+      t.hangMainBlockedAtStart = mainBlockedAtStart
       t.detectionMs = elapsed
       t.durationMs = elapsed
       t.lastProgressMs = nowMs

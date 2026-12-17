@@ -439,6 +439,10 @@ export const Scout = {
     _disposers.push(installNativeTapTracker(core));
     _disposers.push(installNativeScrollTracker(core));
     _disposers.push(installNativeContextTracker(core));
+    // ANR detection off: saved reports go, and an OS exit record one had
+    // taken in goes back to the pending crash reports, before the crash
+    // reader reads them, so this launch sends it.
+    if (!resolved.enableAnrDetection) await clearSavedAnrReports();
     if (core.enabled) await startCrashCapture();
     _disposers.push(await installUiHangDetector(core, resolved.iosHangThresholdMs));
     try {
@@ -485,8 +489,6 @@ export const Scout = {
     if (resolved.enableAnrDetection) {
       anrReady = true;
       await startAnr();
-    } else {
-      clearSavedAnrReports();
     }
     const coldDurationSec =
       nativeStartMs !== null

@@ -277,6 +277,36 @@ class AnrMonitorTest {
   }
 
   @Test
+  fun `a JS hang right after a resume is measured from the resume`() {
+    val s = Sim()
+    s.run(2000)
+    s.jsPaused = true
+    s.blockJs(30_000 + 9000) // paused timers, then 9 s of real JS hang
+    s.run(30_000)
+    s.jsPaused = false
+    s.run(15_000)
+    assertEquals(1, s.of<Detected>("js").size)
+    val ended = s.of<Ended>("js").single()
+    assertEquals(ScoutAnrMonitor.DURATION_HANG_END, ended.durationSource)
+    assertTrue("length ${ended.durationMs} leaves the background out", ended.durationMs in 8500..10_000)
+  }
+
+  @Test
+  fun `a main hang right after a resume sends no JS ANR and no JS flag`() {
+    val s = Sim()
+    s.run(2000)
+    s.jsPaused = true
+    s.blockJs(30_000) // timers paused while away
+    s.run(30_000)
+    s.jsPaused = false
+    s.blockMain(9000)
+    s.run(15_000)
+    val main = s.of<Detected>("main").single()
+    assertFalse("the JS heartbeat isn't stale from before main hung", main.jsAlsoUnresponsive)
+    assertTrue("events: ${s.events}", s.of<Detected>("js").isEmpty())
+  }
+
+  @Test
   fun `a watchdog started in the background judges no JS hang until resumed`() {
     val s = Sim()
     s.jsPaused = true

@@ -72,7 +72,9 @@ const REPORT_ONLY_KEYS = new Set(['anr.hang_start_ms', 'anr.hang_end_ms']);
  * Deletes saved ANR reports when ANR detection is off: nothing would ever
  * send them. `module` stands in for the native module in tests.
  */
-export function clearSavedAnrReports(module?: ScoutCrashAnrApi | null): void {
+export async function clearSavedAnrReports(
+  module?: ScoutCrashAnrApi | null,
+): Promise<void> {
   let ScoutCrash: ScoutCrashAnrApi | null = module ?? null;
   if (module === undefined) {
     try {
@@ -81,7 +83,7 @@ export function clearSavedAnrReports(module?: ScoutCrashAnrApi | null): void {
     } catch {}
   }
   try {
-    void ScoutCrash?.clearAnrReports?.();
+    await ScoutCrash?.clearAnrReports?.();
   } catch {}
 }
 

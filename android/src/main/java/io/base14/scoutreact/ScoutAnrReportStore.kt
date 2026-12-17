@@ -80,16 +80,21 @@ internal class ScoutAnrReportStore(
   }
 
   /**
-   * A hang already reported as `ongoing` ended at [hangEndMs]: recorded on
-   * its report, or on its ledger entry when the report is gone, so a later
-   * kill isn't taken for it.
+   * A hang already reported as `ongoing` ended at [hangEndMs] after
+   * [durationMs]: recorded on its report (which a replay then sends with its
+   * real length, as `hang_end`), or on its ledger entry when the report is
+   * gone, so a later kill isn't taken for it.
    */
   @Synchronized
-  fun recordHangEnd(id: String, hangEndMs: Long) {
+  fun recordHangEnd(id: String, hangEndMs: Long, durationMs: Long) {
     if (!SAFE_ID.matches(id)) return
     val report = read(file(id))
     if (report != null) {
       report.put(HANG_END_MS, hangEndMs)
+      report.put(HANG_START_MS, hangEndMs - durationMs)
+      report.put(ScoutAnrReporter.DURATION_MS, durationMs)
+      report.put(ScoutAnrReporter.DURATION_SOURCE, ScoutAnrMonitor.DURATION_HANG_END)
+      report.put(ScoutAnrReporter.RECOVERED, "true")
       write(id, report)
       return
     }

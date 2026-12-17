@@ -26,6 +26,7 @@ sourceSets {
         "io/base14/scoutreact/ScoutAnrMonitor.kt",
         "io/base14/scoutreact/ScoutAnrReportStore.kt",
         "io/base14/scoutreact/ScoutAnrReporter.kt",
+        "io/base14/scoutreact/ScoutPendingReports.kt",
       )
     }
   }

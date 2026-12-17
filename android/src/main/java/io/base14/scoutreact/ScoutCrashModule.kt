@@ -740,7 +740,7 @@ private object ScoutAccessibilityQueries {
 
 private object ScoutCrashInstaller {
   @Volatile var isInstalled: Boolean = false
-  private var crashDir: File? = null
+  private var pending: ScoutPendingReports? = null
   // Read once at install: the uncaught-exception path must not depend on the
   // PackageManager while the process is dying.
   private var release: ScoutRelease? = null
@@ -750,7 +750,7 @@ private object ScoutCrashInstaller {
   fun installIfNeeded(context: Context) {
     if (isInstalled) return
     val dir = File(context.filesDir, "scout-crash/pending").apply { mkdirs() }
-    crashDir = dir
+    pending = ScoutPendingReports(dir)
     release = ScoutAppRelease.current(context)
 
     previousHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -766,24 +766,12 @@ private object ScoutCrashInstaller {
     isInstalled = true
   }
 
-  fun readPendingReports(): List<Map<String, Any?>> {
-    val dir = crashDir ?: return emptyList()
-    if (!dir.exists()) return emptyList()
-    val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return emptyList()
-    return files.sortedBy { it.lastModified() }.mapNotNull { f ->
-      try {
-        val json = JSONObject(f.readText())
-        json.toMap()
-      } catch (_: Throwable) {
-        null
-      }
-    }
-  }
+  fun readPendingReports(): List<Map<String, Any?>> =
+    pending?.read()?.map { it.toMap() } ?: emptyList()
 
+  /** Deletes only the reports the last read returned (see [ScoutPendingReports]). */
   fun clearPendingReports() {
-    val dir = crashDir ?: return
-    if (!dir.exists()) return
-    dir.listFiles()?.forEach { it.delete() }
+    pending?.clear()
   }
 
   private fun writeReport(dir: File, thread: Thread, throwable: Throwable) {
