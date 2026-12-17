@@ -307,6 +307,25 @@ class AnrMonitorTest {
   }
 
   @Test
+  fun `a freeze right after a resume gets its grace`() {
+    // A freeze while away already used the old heartbeat's grace; a second
+    // one just after the resume must still be forgiven, not counted as JS
+    // silence.
+    val s = Sim()
+    s.run(2000)
+    s.jsPaused = true
+    s.blockJs(60_000) // timers paused while away and frozen
+    s.poll(sleptMs = 20_000)
+    s.run(5000)
+    s.jsPaused = false
+    s.poll()
+    s.poll(sleptMs = 20_000)
+    s.jsBlockedUntil = s.now // timers back once the process runs again
+    s.run(10_000)
+    assertTrue("events: ${s.events}", s.events.isEmpty())
+  }
+
+  @Test
   fun `a watchdog started in the background judges no JS hang until resumed`() {
     val s = Sim()
     s.jsPaused = true

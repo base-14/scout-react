@@ -129,14 +129,26 @@ internal class ScoutAnrMonitor(
     val blockedBefore = mainBlockedTotalMs
     observe(main, mainHeartbeatMs, blockedBefore)
     observe(js, jsHeartbeatMs, blockedBefore)
+    if (!jsPaused && wasJsPaused && !js.detector.inHang) {
+      // Back from the background with no JS hang open: the time away was not
+      // silence. JS is judged from now, as if it had just answered, and a
+      // stall from here on gets its own grace.
+      jsBaselineMs = nowMs
+      jsBaselineMainBlocked = mainBlockedTotalMs
+      js.graceHeartbeatMs = Long.MIN_VALUE
+    }
+    // When the JS thread last answered, or the resume since which it counts.
+    val jsSince = maxOf(jsHeartbeatMs, jsBaselineMs)
     val stalled = sleptMs - pollMs > STALL_TOLERANCE_MS
     if (stalled) {
       // Once per heartbeat: under steady starvation every poll oversleeps,
       // and re-arming each time would hold detection off forever. A thread
       // that has not answered since its last grace is judged on its silence.
+      // Keyed on the point its silence counts from: for JS, maybe the resume.
       for (t in arrayOf(main, js)) {
-        if (t.graceHeartbeatMs == t.seenHeartbeatMs) continue
-        t.graceHeartbeatMs = t.seenHeartbeatMs
+        val since = if (t === js) jsSince else mainHeartbeatMs
+        if (t.graceHeartbeatMs == since) continue
+        t.graceHeartbeatMs = since
         t.graceUntilMs = nowMs + t.recoveryMs
         // That first oversleep was a freeze: not silence of the thread. Later
         // ones under the same heartbeat count, or starvation would hide hangs.
@@ -152,14 +164,6 @@ internal class ScoutAnrMonitor(
     // A main hang stops the JS heartbeat too (its timer runs off main's
     // frames), so only a JS heartbeat already stale when main last answered
     // says the JS thread was stuck as well.
-    if (!jsPaused && wasJsPaused && !js.detector.inHang) {
-      // Back from the background with no JS hang open: the time away was not
-      // silence. JS is judged from now, as if it had just answered.
-      jsBaselineMs = nowMs
-      jsBaselineMainBlocked = mainBlockedTotalMs
-    }
-    // When the JS thread last answered, or the resume since which it counts.
-    val jsSince = maxOf(jsHeartbeatMs, jsBaselineMs)
     val jsStaleBeforeMain = !jsPaused && mainHeartbeatMs - jsSince > jsStaleSlackMs
     sample(main, mainElapsed, nowMs, mainHeartbeatMs, events, jsStaleBeforeMain, main.mainBlockedAtHeartbeat)
     if (jsPaused) {
