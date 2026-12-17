@@ -46,8 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   started before it (within 30 minutes, and within 10 s of its end if it
   ended after being reported as `ongoing`); a delivered one covers it through
   a short ledger of the last 20. With ANR detection turned off later, a
-  report holding such a record gives it back as the exit record, so the kill
-  is still sent.
+  report holding such a record gives it back as the exit record, before the
+  crash reader runs, so the kill is still sent. A hang reported as `ongoing`
+  that ends later updates its saved report to its real length (`hang_end`).
 - ANR spans carry `crash.type` = `anr`, `error.message` and `anr.source` =
   `watchdog`, as the native Android and iOS SDKs send them, so they get a
   crash-group title and show up in `scout rum crashes --kind anr`.
@@ -79,6 +80,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Android: the crash reader no longer deletes reports written after it
+  read.** Clearing the pending crash reports deleted the whole directory,
+  including a crash (or handed-back exit record) written between the read
+  and the clear. It now deletes only the files it read.
 - **Android: NDK crash binary images arrive as JSON.** The NDK handler writes
   `crash.binary_images_json` as a JSON array; the reader turned it into
   `"[object Object],[object Object],…"`, so the RUM UI had no images and
@@ -95,7 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   watchdog starts there, read from the React host's lifecycle), and the time
   away isn't counted when it returns. A JS hang already detected when the app
   goes to the background is still reported, as `ongoing`, and if it is still
-  going after the return it is not reported again.
+  going after the return it is not reported again. Right after a return, JS
+  silence and main-blocked time count from the return, so neither a JS hang
+  nor a main hang then picks up the time away.
 - **No false ANRs after the whole app was frozen.** When the process is
   frozen or starved (the cached-app freezer, a debugger pause, an overloaded
   device, an iOS app resumed from the background), the watchdog stops too, and

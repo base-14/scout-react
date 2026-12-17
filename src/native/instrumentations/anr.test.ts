@@ -206,9 +206,9 @@ describe('Android ANR spans', () => {
     expect(mod.ackAnrReport).not.toHaveBeenCalled();
   });
 
-  it('clears saved reports when ANR detection is off', () => {
+  it('clears saved reports when ANR detection is off', async () => {
     const mod = { ...fakeModule(), clearAnrReports: vi.fn(async () => {}) };
-    clearSavedAnrReports(mod);
+    await clearSavedAnrReports(mod);
     expect(mod.clearAnrReports).toHaveBeenCalled();
   });
 

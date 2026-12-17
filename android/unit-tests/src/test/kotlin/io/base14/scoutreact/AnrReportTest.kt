@@ -255,6 +255,40 @@ class AnrReportTest {
   }
 
   @Test
+  fun `a late hang end gives the saved report its real length and source`() {
+    val st = store()
+    val sent = mutableListOf<Map<String, Any>>()
+    val r = reporter(st, sent)
+    r.onEvent(ScoutAnrMonitor.Detected("main", 5000, uptime - 5000))
+    r.onEvent(ScoutAnrMonitor.Ended("main", 15_000, ScoutAnrMonitor.DURATION_ONGOING, uptime))
+    r.onEvent(ScoutAnrMonitor.RecoveredAfterReport("main", 21_000, uptime + 6000))
+    val saved = st.takePending(999).single()
+    assertEquals(21_000L, saved.getLong("anr.duration_ms"))
+    assertEquals("hang_end", saved.getString("anr.duration_source"))
+    assertEquals("true", saved.getString("anr.recovered"))
+    assertEquals(21_000L, saved.getLong("anr.hang_end_ms") - saved.getLong("anr.hang_start_ms"))
+  }
+
+  @Test
+  fun `the crash reader clears only what it read, not a record handed back meanwhile`() {
+    val pendingDir = File(tmp.root, "pending").apply { mkdirs() }
+    File(pendingDir, "java_1.json").writeText("{\"crash.type\":\"uncaught_exception\"}")
+    File(pendingDir, "bad.json").writeText("{not json")
+    val reader = ScoutPendingReports(pendingDir)
+    assertEquals(1, reader.read().size)
+    // Between JS's read and its clear: ANR detection turned off hands an
+    // exit record back.
+    val st = store(File(tmp.root, "anr"))
+    st.write("a", unrecovered(7, 1_000L, "a"))
+    assertTrue(st.coverExitAnr(7, 9_000L, "dump", "anr"))
+    st.clear(pendingDir)
+    reader.clear()
+    val left = pendingDir.listFiles()!!.map { it.name }
+    assertEquals(listOf("exit_7_9000.json"), left)
+    assertEquals("anr", reader.read().single().getString("crash.type"))
+  }
+
+  @Test
   fun `turning detection off after a fold-in still sends the OS record`() {
     val st = store(File(tmp.root, "anr"))
     val pending = File(tmp.root, "pending")

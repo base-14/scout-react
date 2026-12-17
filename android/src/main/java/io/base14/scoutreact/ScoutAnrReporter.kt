@@ -49,7 +49,7 @@ internal class ScoutAnrReporter(
       }
       is ScoutAnrMonitor.Ended -> ended(event)
       is ScoutAnrMonitor.RecoveredAfterReport -> reportedOngoing.remove(event.source)?.let { id ->
-        store?.recordHangEnd(id, toWall(event.endMs))
+        store?.recordHangEnd(id, toWall(event.endMs), event.durationMs)
       }
     }
   }
