@@ -176,6 +176,15 @@ export async function installNativeCrashReader(
             attrs[k] = v;
           } else if (typeof v === 'number' || typeof v === 'boolean') {
             attrs[k] = v;
+          } else if (typeof v === 'object') {
+            // A nested value (the NDK handler writes crash.binary_images_json
+            // as a JSON array, which arrives here as an array of objects):
+            // kept as JSON. String() made it "[object Object],…".
+            try {
+              attrs[k] = JSON.stringify(v);
+            } catch {
+              attrs[k] = String(v);
+            }
           } else {
             attrs[k] = String(v);
           }
