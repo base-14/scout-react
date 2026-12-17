@@ -7,9 +7,9 @@ import Foundation
 /// whole process was probably suspended or starved (an app resumed from the
 /// background, a debugger pause), and the thread it watches had no chance to
 /// answer either. Detection then waits `stallGraceMs`: a thread that answers
-/// in it was never hung, and one that does not is judged on its full
-/// silence, suspension included. The window is granted once per heartbeat,
-/// so steady starvation cannot hold detection off.
+/// in it was never hung, and one that does not is judged on its silence
+/// less that first suspension. The window and the discount are granted once
+/// per heartbeat, so steady starvation cannot hold detection off.
 ///
 /// A hang is reported once: when the thread answers again, with its real
 /// length (`hang_end`), or once it has lasted `reportAfterMs` past detection,
@@ -34,6 +34,8 @@ struct HangSampler {
   private(set) var inHang = false
   private var graceUntilNs: UInt64 = 0
   private var graceHeartbeatNs: UInt64?
+  /// The freeze left out of the silence since `graceHeartbeatNs`.
+  private var frozenMs = 0
   private var hangStartNs: UInt64 = 0
   private var detectionMs = 0
   private var durationMs = 0
@@ -52,9 +54,15 @@ struct HangSampler {
     if sleptMs - pollMs > Self.stallToleranceMs && graceHeartbeatNs != heartbeatNs {
       graceHeartbeatNs = heartbeatNs
       graceUntilNs = nowNs + UInt64(Self.stallGraceMs) * 1_000_000
+      // That first oversleep was a suspension, not silence of the thread.
+      // Later ones under the same heartbeat count, or starvation would hide
+      // hangs.
+      frozenMs = sleptMs - pollMs
     }
+    let forgiven = graceHeartbeatNs == heartbeatNs ? frozenMs : 0
     // A heartbeat newer than `nowNs` (written between the two reads) is no lag.
-    let elapsed = heartbeatNs >= nowNs ? 0 : Int((nowNs - heartbeatNs) / 1_000_000)
+    let raw = heartbeatNs >= nowNs ? 0 : Int((nowNs - heartbeatNs) / 1_000_000)
+    let elapsed = max(0, raw - forgiven)
 
     if elapsed >= thresholdMs {
       if !inHang {
@@ -81,8 +89,8 @@ struct HangSampler {
     inHang = false
     if reported { return nil }
     // Answered again: the hang ran from its last answer before to this one.
-    let length = max(
-      durationMs, heartbeatNs > hangStartNs ? Int((heartbeatNs - hangStartNs) / 1_000_000) : 0)
+    let gap = heartbeatNs > hangStartNs ? Int((heartbeatNs - hangStartNs) / 1_000_000) : 0
+    let length = max(durationMs, gap - (graceHeartbeatNs == hangStartNs ? frozenMs : 0))
     return .ended(
       durationMs: length, detectionMs: detectionMs,
       durationSource: Self.durationHangEnd, endNs: heartbeatNs)

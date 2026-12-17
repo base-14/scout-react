@@ -27,20 +27,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `anr.delivery` = `next_launch` (and `crash.session_source` = `delivery` when
   it saved no session). A report is tried on three launches at most, once per
   process, dropped after seven days, and at most 20 are kept. With the offline
-  buffer on, a failed export is left to it instead. A report whose export was
-  started but not confirmed when the process died (during a main-thread hang
-  the confirmation waits for the main thread, so a kill mid-hang often lands
-  first) is sent again with the same `anr.report_id` and
+  buffer on, a failed export is left to it instead. A report whose span was
+  handed to the exporter but whose export was not confirmed when the process
+  died is sent again with the same `anr.report_id` and
   `anr.possibly_duplicate` = `"true"`: an ANR may then appear twice, but is
-  not lost.
+  not lost. JS marks a report handed over when it exports the span; a report
+  sent while the main thread is still hung (`ongoing`) is marked natively as
+  it is sent, because the export's confirmation only reaches JS once the main
+  thread is free and a kill mid-hang usually comes first. (Calls from JS into
+  the native module do run during a main-thread hang; the confirmation is
+  what waits.)
 - **Android: an ANR the OS kills the app for counts once.** The OS's
   ApplicationExitInfo record of the kill (Android 11+) used to arrive as a
   `native_crash` next to the ANR. When a saved report of the same process
   covers it, the record is dropped and the OS's thread dump moves onto the
   ANR span as `crash.tombstone`, with `anr.killed_by_os` = `"true"`. Only a
   main-thread hang that never recovered covers a kill, the latest one that
-  started before it (within 30 minutes); a delivered one covers it through a
-  short ledger of the last 20.
+  started before it (within 30 minutes, and within 10 s of its end if it
+  ended after being reported as `ongoing`); a delivered one covers it through
+  a short ledger of the last 20. With ANR detection turned off later, a
+  report holding such a record gives it back as the exit record, so the kill
+  is still sent.
 - ANR spans carry `crash.type` = `anr`, `error.message` and `anr.source` =
   `watchdog`, as the native Android and iOS SDKs send them, so they get a
   crash-group title and show up in `scout rum crashes --kind anr`.
@@ -85,18 +92,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Android: backgrounding the app no longer produces a JS-thread ANR.**
   React Native pauses JS timers in the background, the heartbeat included.
   No new JS hang is opened while the app is in the background (also when the
-  watchdog starts there), and the heartbeat restarts when it returns. A JS
-  hang already detected when the app goes to the background is still
-  reported, as `ongoing`.
+  watchdog starts there, read from the React host's lifecycle), and the time
+  away isn't counted when it returns. A JS hang already detected when the app
+  goes to the background is still reported, as `ongoing`, and if it is still
+  going after the return it is not reported again.
 - **No false ANRs after the whole app was frozen.** When the process is
   frozen or starved (the cached-app freezer, a debugger pause, an overloaded
   device, an iOS app resumed from the background), the watchdog stops too, and
   on waking it saw heartbeats many seconds old from threads that were idle.
   After the watchdog oversleeps by more than 500 ms, detection now waits one
   recovery window: a thread that answers in it was not hung, and one that
-  does not is judged on its full silence. The window is granted once per
-  heartbeat, so a device starved for good still reports a real hang. On
-  Android and for iOS UI hangs.
+  does not is judged on its silence less that freeze. The window and the
+  discount are granted once per heartbeat, so a device starved for good
+  still reports a real hang. On Android and for iOS UI hangs.
 
 - **Android: the ANR watchdog no longer crashes the app it is watching.** When
   it detected a hang it read every thread's stack (`Thread.getAllStackTraces()`),

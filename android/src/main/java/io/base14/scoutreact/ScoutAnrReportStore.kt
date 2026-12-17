@@ -59,7 +59,7 @@ internal class ScoutAnrReportStore(
     if (!SAFE_ID.matches(id)) return
     val report = read(file(id))
     if (report != null && couldBeKilledFor(report)) {
-      remember(report.optInt(PID, -1), report.optLong(HANG_START_MS, 0L))
+      remember(id, report.optInt(PID, -1), report.optLong(HANG_START_MS, 0L), report.optLong(HANG_END_MS, 0L))
     }
     discard(id)
   }
@@ -79,6 +79,34 @@ internal class ScoutAnrReportStore(
     write(id, report)
   }
 
+  /**
+   * A hang already reported as `ongoing` ended at [hangEndMs]: recorded on
+   * its report, or on its ledger entry when the report is gone, so a later
+   * kill isn't taken for it.
+   */
+  @Synchronized
+  fun recordHangEnd(id: String, hangEndMs: Long) {
+    if (!SAFE_ID.matches(id)) return
+    val report = read(file(id))
+    if (report != null) {
+      report.put(HANG_END_MS, hangEndMs)
+      write(id, report)
+      return
+    }
+    try {
+      val ledger = readLedger()
+      var changed = false
+      for (i in 0 until ledger.length()) {
+        val e = ledger.optJSONObject(i) ?: continue
+        if (e.optString("id") != id) continue
+        e.put("hang_end_ms", hangEndMs)
+        changed = true
+      }
+      if (changed) File(dir, LEDGER).writeText(ledger.toString())
+    } catch (_: Throwable) {
+    }
+  }
+
   /** Deletes a report that will never be sent. */
   @Synchronized
   fun discard(id: String) {
@@ -89,11 +117,42 @@ internal class ScoutAnrReportStore(
     }
   }
 
-  /** Deletes every report and the ledger: ANR detection was turned off. */
+  /**
+   * Deletes every report and the ledger: ANR detection was turned off. A
+   * report that took in the OS's exit record of an ANR kill (which was then
+   * not written) goes back to [pendingDir] as that exit record, so the crash
+   * reader still sends it.
+   */
   @Synchronized
-  fun clear() {
+  fun clear(pendingDir: File?) {
     try {
-      dir.listFiles()?.forEach { it.delete() }
+      for (f in dir.listFiles() ?: emptyArray()) {
+        if (pendingDir != null && f.name.endsWith(".json")) {
+          read(f)?.takeIf { it.optString(KILLED_BY_OS) == "true" }?.let { restoreExitRecord(it, pendingDir) }
+        }
+        f.delete()
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  /** The exit-info record [coverExitAnr] folded into [report], in the reader's shape. */
+  private fun restoreExitRecord(report: JSONObject, pendingDir: File) {
+    val pid = report.optInt(PID, -1)
+    val deathMs = report.optLong(DEATH_MS, 0L)
+    if (pid < 0 || deathMs <= 0) return
+    val out = JSONObject()
+    // The session, user and release the report saved; never its ANR fields.
+    for (k in report.keys()) if (k.startsWith("crash.")) out.put(k, report.get(k))
+    out.put("crash.type", "anr")
+    out.put("crash.source", ScoutExitInfoClassifier.SOURCE)
+    out.put("crash.os_reason_name", "anr")
+    out.put("crash.reason", report.optString(EXIT_DESCRIPTION))
+    out.remove(EXIT_DESCRIPTION)
+    out.put("crash.timestamp", ScoutTimeFormat.isoUtc(deathMs))
+    try {
+      pendingDir.mkdirs()
+      File(pendingDir, "exit_${pid}_$deathMs.json").writeText(out.toString())
     } catch (_: Throwable) {
     }
   }
@@ -158,7 +217,7 @@ internal class ScoutAnrReportStore(
    * if an earlier export of it may have gone out.
    */
   @Synchronized
-  fun coverExitAnr(pid: Int, deathMs: Long, tombstone: String?): Boolean {
+  fun coverExitAnr(pid: Int, deathMs: Long, tombstone: String?, description: String? = null): Boolean {
     fun matches(reportPid: Int, hangStart: Long, hangEnd: Long) =
       reportPid == pid && hangStart > 0 && hangStart <= deathMs &&
         deathMs - hangStart <= EXIT_MATCH_WINDOW_MS &&
@@ -180,13 +239,18 @@ internal class ScoutAnrReportStore(
       if (!tombstone.isNullOrEmpty()) report.put(TOMBSTONE, tombstone)
       report.put(ScoutAnrReporter.RECOVERED, "false")
       report.put(KILLED_BY_OS, "true")
+      // Enough of the record to write it back if this report is never sent.
+      report.put(DEATH_MS, deathMs)
+      if (!description.isNullOrEmpty()) report.put(EXIT_DESCRIPTION, description)
       write(f.name.removeSuffix(".json"), report)
       return true
     }
     val ledger = readLedger()
     for (i in 0 until ledger.length()) {
       val e = ledger.optJSONObject(i) ?: continue
-      if (matches(e.optInt("pid", -1), e.optLong("hang_start_ms", 0L), 0L)) return true
+      if (matches(e.optInt("pid", -1), e.optLong("hang_start_ms", 0L), e.optLong("hang_end_ms", 0L))) {
+        return true
+      }
     }
     return false
   }
@@ -197,14 +261,16 @@ internal class ScoutAnrReportStore(
       ScoutAnrMonitor.SOURCE_MAIN &&
       report.optString(ScoutAnrReporter.DURATION_SOURCE) != ScoutAnrMonitor.DURATION_HANG_END
 
-  private fun remember(pid: Int, hangStart: Long) {
+  private fun remember(id: String, pid: Int, hangStart: Long, hangEnd: Long) {
     if (pid < 0 || hangStart <= 0) return
     try {
       val old = readLedger()
       val out = JSONArray()
       val from = maxOf(0, old.length() - (MAX_LEDGER - 1))
       for (i in from until old.length()) out.put(old.get(i))
-      out.put(JSONObject().put("pid", pid).put("hang_start_ms", hangStart))
+      val entry = JSONObject().put("id", id).put("pid", pid).put("hang_start_ms", hangStart)
+      if (hangEnd > 0) entry.put("hang_end_ms", hangEnd)
+      out.put(entry)
       dir.mkdirs()
       File(dir, LEDGER).writeText(out.toString())
     } catch (_: Throwable) {
@@ -243,6 +309,8 @@ internal class ScoutAnrReportStore(
     const val TOMBSTONE = "crash.tombstone"
     const val KILLED_BY_OS = "anr.killed_by_os"
     const val POSSIBLY_DUPLICATE = "anr.possibly_duplicate"
+    const val DEATH_MS = "crash.death_timestamp_ms"
+    const val EXIT_DESCRIPTION = "crash.exit_description"
     const val HANG_END_MS = "anr.hang_end_ms"
     const val ATTEMPTS = "scout.delivery_attempts"
     const val CLAIMED_BY = "scout.claimed_by_pid"

@@ -156,18 +156,34 @@ class AnrMonitorTest {
   }
 
   @Test
-  fun `after a stall a thread that never answers is judged on its full silence`() {
+  fun `after a stall a thread that never answers is judged on its silence less the freeze`() {
     // The grace window is one recovery window, not a pardon: a main thread
-    // that is really stuck is reported as soon as it ends.
+    // that is really stuck is reported once its silence outside the freeze
+    // reaches the threshold.
     val s = Sim()
     s.run(1000)
     s.blockMain(60_000)
     s.poll(sleptMs = 8000)
-    val stallAt = s.now
-    s.run(1000)
+    s.run(6000)
     val detected = s.of<Detected>("main").single()
-    assertTrue("detected ${s.now - stallAt}ms after the stall", s.now - stallAt <= 1000)
-    assertTrue(detected.detectionMs >= 8000)
+    assertTrue("detection ${detected.detectionMs}", detected.detectionMs in 5000..5200)
+    s.blockMain(0)
+    s.run(1000)
+    // Its length leaves the freeze out too: 9.1 s of silence, 7.9 s frozen.
+    assertTrue(s.of<Ended>("main").single().durationMs < 8000)
+  }
+
+  @Test
+  fun `a freeze inside a short stall is not an ANR`() {
+    // Main busy for 2 s, the whole process frozen for 30 s, main busy 2 s
+    // more: 4 s of real silence, under the threshold.
+    val s = Sim()
+    s.run(1000)
+    s.blockMain(2000 + 30_000 + 2000)
+    s.run(2000)
+    s.poll(sleptMs = 30_000)
+    s.run(4000)
+    assertTrue("events: ${s.events}", s.events.isEmpty())
   }
 
   @Test
@@ -230,14 +246,45 @@ class AnrMonitorTest {
   }
 
   @Test
+  fun `a JS hang still going at the resume is not reported again`() {
+    val s = Sim()
+    s.run(2000)
+    s.blockJs(60_000)
+    s.run(8000)
+    s.jsPaused = true
+    s.run(10_000)
+    s.jsPaused = false
+    s.run(30_000) // still hung after the resume
+    assertEquals("one detection", 1, s.of<Detected>("js").size)
+    assertEquals("one report", 1, s.of<Ended>("js").size)
+    s.run(15_000) // JS answers again (free at 62s)
+    val recovered = s.of<ScoutAnrMonitor.RecoveredAfterReport>("js").single()
+    assertTrue(recovered.durationMs >= 50_000)
+    s.blockJs(8000)
+    s.run(12_000)
+    assertEquals("a later hang is a new one", 2, s.of<Detected>("js").size)
+  }
+
+  @Test
+  fun `a main hang reported as ongoing says when it ends`() {
+    val s = Sim()
+    s.run(1000)
+    s.blockMain(25_000)
+    s.run(30_000)
+    assertEquals(ScoutAnrMonitor.DURATION_ONGOING, s.of<Ended>("main").single().durationSource)
+    val recovered = s.of<ScoutAnrMonitor.RecoveredAfterReport>("main").single()
+    assertEquals(25_000L, recovered.durationMs)
+  }
+
+  @Test
   fun `a watchdog started in the background judges no JS hang until resumed`() {
     val s = Sim()
     s.jsPaused = true
-    s.blockJs(30_000) // timers paused from the outset
+    // Timers paused from the outset, and back a moment after the resume.
+    s.blockJs(31_000)
     s.run(30_000)
     assertTrue("events: ${s.events}", s.events.isEmpty())
     s.jsPaused = false
-    s.jsHb = s.now
     s.run(5000)
     assertTrue("events: ${s.events}", s.events.isEmpty())
   }
@@ -257,14 +304,14 @@ class AnrMonitorTest {
   @Test
   fun `backgrounding stops the JS heartbeat without an ANR`() {
     // React Native pauses JS timers in the background: 30s with no JS
-    // heartbeat, then the app comes back and the heartbeat is reset.
+    // heartbeat, and the first one comes a moment after the resume. The time
+    // away doesn't count as silence.
     val s = Sim()
     s.run(2000)
     s.jsPaused = true
-    s.blockJs(30_000) // timers paused: no heartbeat
+    s.blockJs(31_000) // timers paused: no heartbeat
     s.run(30_000)
     s.jsPaused = false
-    s.jsHb = s.now
     s.run(5000)
     assertTrue("events: ${s.events}", s.events.isEmpty())
   }

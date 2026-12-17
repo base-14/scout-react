@@ -12,9 +12,9 @@ package io.base14.scoutreact
  *   (cached-app freezer, a debugger pause, an overloaded device) and the
  *   threads it watches had no chance to answer either. Detection then waits
  *   one recovery window; a thread that answers in it was never hung, and one
- *   that does not is judged on its full silence, freeze included. The window
- *   is granted once per heartbeat, so steady starvation cannot hold
- *   detection off.
+ *   that does not is judged on its silence less that first freeze. The
+ *   window and the discount are granted once per heartbeat, so steady
+ *   starvation (every poll oversleeping) cannot hold detection off.
  * - For the JS thread, time the main thread was blocked. The JS heartbeat is a
  *   JS timer, and React Native drives timers from the main thread, so a main
  *   hang silences it too and every main hang also looked like a JS hang. The
@@ -23,8 +23,12 @@ package io.base14.scoutreact
  *   ([Detected.jsAlsoUnresponsive]).
  *
  * While JS tracking is paused (the app is in the background, where React
- * Native stops its timers) no new JS hang is opened; a JS hang already
- * detected when the pause starts is reported as it stands (`ongoing`).
+ * Native stops its timers) no new JS hang is opened. A JS hang already
+ * detected when the pause starts is reported as it stands (`ongoing`) and
+ * carried over the pause: it ends at the next JS heartbeat, however long
+ * after the resume that is. With no hang open, JS silence counts from the
+ * resume. A hang reported as `ongoing` that later ends gives
+ * [RecoveredAfterReport].
  *
  * A hang is reported once, when the thread answers again ([Ended] with its
  * real length), or, for the main thread, once it has lasted [REPORT_AFTER_MS]
@@ -54,6 +58,13 @@ internal class ScoutAnrMonitor(
 
   data class Progress(override val source: String, val durationMs: Long) : Event()
 
+  /** A hang already reported as `ongoing` ended: its real length and end. */
+  data class RecoveredAfterReport(
+    override val source: String,
+    val durationMs: Long,
+    val endMs: Long,
+  ) : Event()
+
   /** [durationSource] is [DURATION_HANG_END] or [DURATION_ONGOING]. */
   data class Ended(
     override val source: String,
@@ -72,6 +83,8 @@ internal class ScoutAnrMonitor(
     var mainBlockedAtHeartbeat = 0L
     var graceUntilMs = Long.MIN_VALUE
     var graceHeartbeatMs = Long.MIN_VALUE
+    /** The freeze left out of the silence since heartbeat [graceHeartbeatMs]. */
+    var frozenMs = 0L
     var hangStartMs = 0L
     var hangMainBlockedAtStart = 0L
     var detectionMs = 0L
@@ -83,6 +96,9 @@ internal class ScoutAnrMonitor(
   private val main = ThreadState(SOURCE_MAIN, MAIN_RECOVERY_MS, reportsWhileHung = true)
   private val js = ThreadState(SOURCE_JS, JS_RECOVERY_MS, reportsWhileHung = false)
   private var mainBlockedTotalMs = 0L
+  private var wasJsPaused = false
+  /** After a resume with no JS hang open, JS silence counts from here. */
+  private var jsBaselineMs = Long.MIN_VALUE
 
   /**
    * How much older than main's last answer the JS heartbeat may be before
@@ -120,11 +136,14 @@ internal class ScoutAnrMonitor(
         if (t.graceHeartbeatMs == t.seenHeartbeatMs) continue
         t.graceHeartbeatMs = t.seenHeartbeatMs
         t.graceUntilMs = nowMs + t.recoveryMs
+        // That first oversleep was a freeze: not silence of the thread. Later
+        // ones under the same heartbeat count, or starvation would hide hangs.
+        t.frozenMs = sleptMs - pollMs
       }
     }
 
     val events = ArrayList<Event>(2)
-    val mainElapsed = (nowMs - mainHeartbeatMs).coerceAtLeast(0L)
+    val mainElapsed = (nowMs - mainHeartbeatMs - frozenSince(main, mainHeartbeatMs)).coerceAtLeast(0L)
     // Counted even for an oversleeping poll: the JS heartbeat couldn't run
     // while main hadn't answered either way.
     if (mainElapsed >= MAIN_RECOVERY_MS) mainBlockedTotalMs += sleptMs
@@ -134,18 +153,30 @@ internal class ScoutAnrMonitor(
     val jsStaleBeforeMain = !jsPaused && mainHeartbeatMs - jsHeartbeatMs > jsStaleSlackMs
     sample(main, mainElapsed, nowMs, mainHeartbeatMs, events, jsStaleBeforeMain)
     if (jsPaused) {
-      // A JS hang already detected stays a hang: reported as it stands.
-      // Only new ones aren't judged while paused.
-      if (js.detector.inHang && !js.reported) {
-        events += Ended(SOURCE_JS, js.durationMs, DURATION_ONGOING, nowMs)
+      if (!wasJsPaused) {
+        // A JS hang already detected stays a hang: reported as it stands,
+        // and carried over the pause. Only new ones aren't judged.
+        if (js.detector.inHang && !js.reported) {
+          js.reported = true
+          events += Ended(SOURCE_JS, js.durationMs, DURATION_ONGOING, nowMs)
+        }
+        if (!js.detector.inHang) js.detector.reset()
       }
-      js.detector.reset()
-      js.reported = false
     } else {
-      val jsRaw = (nowMs - jsHeartbeatMs).coerceAtLeast(0L)
-      val jsElapsed = (jsRaw - (mainBlockedTotalMs - js.mainBlockedAtHeartbeat)).coerceAtLeast(0L)
+      if (wasJsPaused && !js.detector.inHang) {
+        // Back from the background with no hang open: the time away was not
+        // silence. Count from now until JS answers again.
+        jsBaselineMs = nowMs
+      }
+      // A hang carried over the pause keeps its old heartbeat and stays
+      // reported; the next heartbeat ends it.
+      val since = maxOf(jsHeartbeatMs, jsBaselineMs)
+      val jsRaw = (nowMs - since - frozenSince(js, since)).coerceAtLeast(0L)
+      val blocked = if (since == jsHeartbeatMs) mainBlockedTotalMs - js.mainBlockedAtHeartbeat else 0L
+      val jsElapsed = (jsRaw - blocked).coerceAtLeast(0L)
       sample(js, jsElapsed, nowMs, jsHeartbeatMs, events, false)
     }
+    wasJsPaused = jsPaused
     return events
   }
 
@@ -156,6 +187,10 @@ internal class ScoutAnrMonitor(
     t.seenHeartbeatMs = heartbeatMs
     t.mainBlockedAtHeartbeat = blocked
   }
+
+  /** The freeze forgiven for silence counted from [since], if any. */
+  private fun frozenSince(t: ThreadState, since: Long): Long =
+    if (since == t.graceHeartbeatMs) t.frozenMs else 0L
 
   /** Main-blocked time charged to [t] since its hang started (zero for main). */
   private fun blockedDuring(t: ThreadState): Long =
@@ -188,10 +223,17 @@ internal class ScoutAnrMonitor(
     if (!t.detector.inHang) {
       // Answered again: the hang ran from its last answer before to this one,
       // less any main-blocked time already left out of its silence.
-      if (!t.reported) {
-        val length = maxOf(t.durationMs, heartbeatMs - t.hangStartMs - blockedDuring(t))
-        events += Ended(t.source, length, DURATION_HANG_END, heartbeatMs)
+      val length = maxOf(
+        t.durationMs,
+        heartbeatMs - t.hangStartMs - blockedDuring(t) - frozenSince(t, t.hangStartMs),
+      )
+      events += if (!t.reported) {
+        Ended(t.source, length, DURATION_HANG_END, heartbeatMs)
+      } else {
+        // Reported while still going; now it is known to have ended.
+        RecoveredAfterReport(t.source, length, heartbeatMs)
       }
+      t.reported = false
       return
     }
     if (t.reported) return
