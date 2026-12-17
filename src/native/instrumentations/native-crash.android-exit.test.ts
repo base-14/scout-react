@@ -120,6 +120,22 @@ describe('Android: exit-info records of crashes already reported in-process', ()
     expect(String(spans[0]!.attributes[ATTR.ERROR_STACK_TRACE])).toContain('signal 11');
   });
 
+  it('keeps an NDK report\'s binary images as JSON, not "[object Object]"', async () => {
+    const s = await makeScout();
+    const images = [
+      { base: '0x7a1b2c3000', path: '/data/app/lib/arm64/libapp.so' },
+      { base: '0x7a00000000', path: '/apex/com.android.runtime/lib64/bionic/libc.so' },
+    ];
+    await installNativeCrashReader(
+      s,
+      fakeCrashModule([{ ...ndk(t0, 31659), 'crash.binary_images_json': images }]),
+    );
+    const raw = crashSpans()[0]!.attributes['crash.binary_images_json'];
+    expect(typeof raw).toBe('string');
+    expect(raw).not.toContain('[object Object]');
+    expect(JSON.parse(raw as string)).toEqual(images);
+  });
+
   it("names the OS's ANR record as the other SDKs do (anr.source=exit_info)", async () => {
     const s = await makeScout();
     await installNativeCrashReader(

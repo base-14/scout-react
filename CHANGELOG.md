@@ -72,6 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Android: NDK crash binary images arrive as JSON.** The NDK handler writes
+  `crash.binary_images_json` as a JSON array; the reader turned it into
+  `"[object Object],[object Object],…"`, so the RUM UI had no images and
+  showed no Symbolicate button for RN NDK crashes. Nested report values are
+  now kept as JSON.
 - **Android: a main-thread hang no longer also reports a JS-thread ANR.** The
   JS heartbeat is a JS timer, and React Native runs timers off the main
   thread's frames, so every main hang silenced it too and produced a second
