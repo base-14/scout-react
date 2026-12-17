@@ -7,6 +7,130 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading
+
+- `anr.duration_ms` and `ui_hang.duration` now mean the hang's length, not the
+  time at detection (see Changed). The old value is in `anr.detection_ms` /
+  `ui_hang.detection_duration`.
+- RN ANRs now have a crash-group title. JS-thread hangs are titled
+  `Application Not Responding (JS thread)` and form their own group, apart
+  from main-thread ANRs (`Application Not Responding`).
+
+### Added
+
+- **Android: an ANR the app dies in is no longer lost.** The watchdog saves
+  each ANR to disk when it detects it, with the session, user, release and
+  breadcrumbs current then, and deletes it once its span is exported. A hang
+  that ends with the process dying (the user closing the "isn't responding"
+  dialog, the OS killing a JS-thread hang) or whose export failed is sent on
+  the next launch, under the session and user it happened in, with
+  `anr.delivery` = `next_launch` (and `crash.session_source` = `delivery` when
+  it saved no session). A report is tried on three launches at most, once per
+  process, dropped after seven days, and at most 20 are kept. With the offline
+  buffer on, a failed export is left to it instead. A report whose span was
+  handed to the exporter but whose export was not confirmed when the process
+  died is sent again with the same `anr.report_id` and
+  `anr.possibly_duplicate` = `"true"`: an ANR may then appear twice, but is
+  not lost. JS marks a report handed over when it exports the span; a report
+  sent while the main thread is still hung (`ongoing`) is marked natively as
+  it is sent, because the export's confirmation only reaches JS once the main
+  thread is free and a kill mid-hang usually comes first. (Calls from JS into
+  the native module do run during a main-thread hang; the confirmation is
+  what waits.)
+- **Android: an ANR the OS kills the app for counts once.** The OS's
+  ApplicationExitInfo record of the kill (Android 11+) used to arrive as a
+  `native_crash` next to the ANR. When a saved report of the same process
+  covers it, the record is dropped and the OS's thread dump moves onto the
+  ANR span as `crash.tombstone`, with `anr.killed_by_os` = `"true"`. Only a
+  main-thread hang that never recovered covers a kill, the latest one that
+  started before it (within 30 minutes, and within 10 s of its end if it
+  ended after being reported as `ongoing`); a delivered one covers it through
+  a short ledger of the last 20. With ANR detection turned off later, a
+  report holding such a record gives it back as the exit record, before the
+  crash reader runs, so the kill is still sent. A hang reported as `ongoing`
+  that ends later updates its saved report to its real length (`hang_end`).
+- ANR spans carry `crash.type` = `anr`, `error.message` and `anr.source` =
+  `watchdog`, as the native Android and iOS SDKs send them, so they get a
+  crash-group title and show up in `scout rum crashes --kind anr`.
+  `anr.source_thread` is still sent. The OS's own ANR record (exit info)
+  carries `anr.source` = `exit_info`.
+- `anr.recovered`: `"true"` when the thread answered again, `"false"` when the
+  report went out while it was still hung or the process ended in the hang.
+- `anr.js_also_unresponsive` = `"true"` on a main-thread ANR whose JS
+  heartbeat had already stopped before the main thread did; the JS thread's
+  stack is then in `anr.threads_json` too.
+
+### Changed
+
+- **`anr.duration_ms` and `ui_hang.duration` are the hang's length**, measured
+  until the thread answers again, and the span runs from the hang's start to
+  its end. They used to be the time at detection (about the threshold: a 10 s
+  hang read 5 s). The detection time moves to `anr.detection_ms` /
+  `ui_hang.detection_duration`. `anr.duration_source` / `ui_hang.duration_source`
+  says how the length was measured: `hang_end`, `ongoing` (a main-thread hang
+  still going 10 s after detection is sent as it stands) or `process_exit`
+  (sent on the next launch; the length last seen). The span is now sent when
+  the hang ends rather than at detection. A JS hang's length leaves out time
+  the main thread was blocked.
+- **Android: the ANR watchdog runs only while the SDK is enabled**, like crash
+  capture: it starts at the first enabled point, after the session context is
+  pushed, and stops when the SDK is disabled, so nothing is saved while
+  disabled and saved reports wait for an enabled launch. With
+  `enableAnrDetection: false`, saved reports are deleted.
+
+### Fixed
+
+- **Android: the crash reader no longer deletes reports written after it
+  read.** Clearing the pending crash reports deleted the whole directory,
+  including a crash (or handed-back exit record) written between the read
+  and the clear. It now deletes only the files it read.
+- **Android: NDK crash binary images arrive as JSON.** The NDK handler writes
+  `crash.binary_images_json` as a JSON array; the reader turned it into
+  `"[object Object],[object Object],…"`, so the RUM UI had no images and
+  showed no Symbolicate button for RN NDK crashes. Nested report values are
+  now kept as JSON.
+- **Android: a main-thread hang no longer also reports a JS-thread ANR.** The
+  JS heartbeat is a JS timer, and React Native runs timers off the main
+  thread's frames, so every main hang silenced it too and produced a second
+  `anr` span (`anr.source_thread` = `js`) showing an idle JS thread. Time the
+  main thread was blocked no longer counts against the JS thread.
+- **Android: backgrounding the app no longer produces a JS-thread ANR.**
+  React Native pauses JS timers in the background, the heartbeat included.
+  No new JS hang is opened while the app is in the background (also when the
+  watchdog starts there, read from the React host's lifecycle), and the time
+  away isn't counted when it returns. A JS hang already detected when the app
+  goes to the background is still reported, as `ongoing`, and if it is still
+  going after the return it is not reported again. Right after a return, JS
+  silence and main-blocked time count from the return, so neither a JS hang
+  nor a main hang then picks up the time away.
+- **No false ANRs after the whole app was frozen.** When the process is
+  frozen or starved (the cached-app freezer, a debugger pause, an overloaded
+  device, an iOS app resumed from the background), the watchdog stops too, and
+  on waking it saw heartbeats many seconds old from threads that were idle.
+  After the watchdog oversleeps by more than 500 ms, detection now waits one
+  recovery window: a thread that answers in it was not hung, and one that
+  does not is judged on its silence. The oversleep is subtracted from that
+  silence only when the silence started before the sleep began (the thread
+  last answered, or the app returned from the background, before it); a
+  silence that started during or after the sleep doesn't contain the freeze
+  and is judged whole. The window and the subtraction are granted at most
+  once per heartbeat, so a device starved for good still reports a real
+  hang. On Android and for iOS UI hangs.
+
+- **Android: the ANR watchdog no longer crashes the app it is watching.** When
+  it detected a hang it read every thread's stack (`Thread.getAllStackTraces()`),
+  which makes ART suspend every thread. If one did not suspend in time (seen
+  with ART's own Profile Saver thread on an Android 10 emulator), ART aborted
+  the process with "Thread suspension timed out". The watchdog now reads one
+  thread's stack. A main-thread hang carries `anr.main_thread_stack` and an
+  `anr.threads_json` holding the main thread alone. A JS-thread hang
+  (`anr.source_thread` = `js`) carries the JS thread alone in
+  `anr.threads_json` and no `anr.main_thread_stack`; if the JS thread cannot be
+  found it falls back to the main thread. `anr.thread_count` is no longer
+  sent. When the OS kills the app for an ANR, the full thread dump still
+  arrives on the next launch as `crash.tombstone` on the ApplicationExitInfo
+  ANR record (Android 11+).
+
 ## [0.1.29] - 2026-12-16
 
 ### Upgrading

@@ -149,6 +149,127 @@ check(notAString["crash.user_context"] == nil, "writes no crash.user_context tha
 check(ScoutCrashUserContext.internalKeys.contains(ScoutCrashUserContext.key),
       "keeps the user context out of crash.user_info_json")
 
+// Hang watchdog decisions: polls every 50ms at a 250ms threshold. The main
+// thread answers each poll unless blocked; an overshooting sleep is the whole
+// process suspended, so nothing answered during it.
+struct HangSim {
+  var sampler = HangSampler(thresholdMs: 250, pollMs: 50)
+  var nowMs: UInt64 = 1_000
+  var heartbeatMs: UInt64 = 1_000
+  var blockedUntilMs: UInt64 = 0
+  var events: [HangSampler.Event] = []
+
+  mutating func poll(sleptMs: Int = 50) {
+    nowMs += UInt64(sleptMs)
+    if sleptMs <= 50 && nowMs >= blockedUntilMs { heartbeatMs = nowMs }
+    if let e = sampler.onPoll(
+      nowNs: nowMs * 1_000_000, sleptMs: sleptMs, heartbeatNs: heartbeatMs * 1_000_000)
+    {
+      events.append(e)
+    }
+  }
+
+  mutating func run(_ ms: Int) {
+    let end = nowMs + UInt64(ms)
+    while nowMs < end { poll() }
+  }
+}
+
+var hang = HangSim()
+hang.run(200)
+hang.blockedUntilMs = hang.nowMs + 800
+hang.run(300)
+if case .detected(let detectionMs, let hangStartNs)? = hang.events.first {
+  check(detectionMs >= 250 && detectionMs <= 300, "detects a hang at the threshold")
+  check(hangStartNs == 1_200 * 1_000_000, "dates the hang from the last answer before it")
+} else {
+  check(false, "detects a hang at the threshold")
+}
+check(hang.events.count == 1, "does not report a hang before it ends")
+hang.run(1_000)
+if case .ended(let durationMs, let detectionMs, let source, _)? = hang.events.last {
+  check(durationMs == 800, "reports the hang's real length, not the detection time")
+  check(detectionMs < durationMs, "keeps the detection time apart")
+  check(source == HangSampler.durationHangEnd, "marks a length measured to the hang's end")
+} else {
+  check(false, "reports the hang when it ends")
+}
+check(hang.events.count == 2, "reports each hang once")
+
+var suspended = HangSim()
+suspended.run(200)
+suspended.poll(sleptMs: 20_000)
+suspended.run(2_000)
+check(suspended.events.isEmpty, "does not report a suspended process's idle main thread as hung")
+
+var stuckAcrossSuspend = HangSim()
+stuckAcrossSuspend.run(200)
+stuckAcrossSuspend.blockedUntilMs = stuckAcrossSuspend.nowMs + 60_000
+stuckAcrossSuspend.poll(sleptMs: 20_000)
+stuckAcrossSuspend.poll()
+check(stuckAcrossSuspend.events.isEmpty, "waits a grace window after a suspension before opening a hang")
+stuckAcrossSuspend.run(600)
+if case .detected(let detectionMs, _)? = stuckAcrossSuspend.events.first {
+  check(
+    detectionMs >= 250 && detectionMs < 1_000,
+    "reports a thread still stuck after the grace window, leaving the suspension out")
+} else {
+  check(false, "reports a hang that outlasts the grace window")
+}
+
+// Main busy 100 ms, the app suspended 20 s, main busy 100 ms more: 200 ms of
+// real silence, under the 250 ms threshold.
+var shortStall = HangSim()
+shortStall.run(200)
+shortStall.blockedUntilMs = shortStall.nowMs + 100 + 20_000 + 100
+shortStall.run(100)
+shortStall.poll(sleptMs: 20_000)
+shortStall.run(300)
+check(shortStall.events.isEmpty, "a suspension inside a short stall is not a hang")
+
+// Steady starvation: every poll oversleeps by more than the tolerance. The
+// grace window is granted once, not re-armed forever.
+var starved = HangSim()
+starved.run(200)
+starved.blockedUntilMs = starved.nowMs + 60_000
+for _ in 0..<10 { starved.poll(sleptMs: 700) }
+check(
+  starved.events.contains { if case .detected = $0 { return true } else { return false } },
+  "detects a hang under steady starvation")
+
+// The main thread answered once in the middle of a 20 s oversleep (only the
+// watchdog was starved) and then hung: its silence started after the
+// oversleep began, so none of the oversleep is forgiven.
+var answeredMidSleep = HangSampler(thresholdMs: 250, pollMs: 50)
+let base: UInt64 = 1_000_000_000_000
+_ = answeredMidSleep.onPoll(nowNs: base, sleptMs: 50, heartbeatNs: base)
+let wake = base + 20_000_000_000
+let midHeartbeat = wake - 100_000_000
+_ = answeredMidSleep.onPoll(nowNs: wake, sleptMs: 20_000, heartbeatNs: midHeartbeat)
+var midEvents: [HangSampler.Event] = []
+var tNs = wake
+for _ in 0..<12 {
+  tNs += 50_000_000
+  if let e = answeredMidSleep.onPoll(nowNs: tNs, sleptMs: 50, heartbeatNs: midHeartbeat) { midEvents.append(e) }
+}
+check(
+  midEvents.contains { if case .detected = $0 { return true } else { return false } },
+  "a hang that began during an oversleep is not hidden by it")
+
+var stuck = HangSim()
+stuck.blockedUntilMs = stuck.nowMs + 60_000
+stuck.run(30_000)
+let ongoing = stuck.events.filter {
+  if case .ended(_, _, let source, _) = $0 { return source == HangSampler.durationOngoing }
+  return false
+}
+check(ongoing.count == 1, "reports a hang that never ends once, as ongoing")
+
+var staleRead = HangSampler(thresholdMs: 250, pollMs: 50)
+check(
+  staleRead.onPoll(nowNs: 1_000_000_000, sleptMs: 50, heartbeatNs: 1_000_000_001) == nil,
+  "a heartbeat newer than the clock read is no hang")
+
 if failures > 0 {
   print("\(failures) failed")
   exit(1)

@@ -19,6 +19,7 @@ import {
   saveRecentInProcessCrashes,
 } from './metrickit';
 import {
+  EXIT_INFO_SOURCE,
   asAndroidCrash,
   findExitInfoDuplicates,
   loadRecentAndroidCrashes,
@@ -175,6 +176,15 @@ export async function installNativeCrashReader(
             attrs[k] = v;
           } else if (typeof v === 'number' || typeof v === 'boolean') {
             attrs[k] = v;
+          } else if (typeof v === 'object') {
+            // A nested value (the NDK handler writes crash.binary_images_json
+            // as a JSON array, which arrives here as an array of objects):
+            // kept as JSON. String() made it "[object Object],…".
+            try {
+              attrs[k] = JSON.stringify(v);
+            } catch {
+              attrs[k] = String(v);
+            }
           } else {
             attrs[k] = String(v);
           }
@@ -197,6 +207,10 @@ export async function installNativeCrashReader(
           if (lastScreen) attrs['crash.last_screen'] = lastScreen;
         } catch {}
         Object.assign(attrs, drainProvenance);
+        // The OS's record of an ANR kill: named as the other SDKs name it.
+        if (crashType === 'anr' && report['crash.source'] === EXIT_INFO_SOURCE) {
+          attrs[ATTR.ANR_SOURCE] = EXIT_INFO_SOURCE;
+        }
         if (typeof attrs['crash.error_type'] === 'string' && attrs['crash.error_type']) {
           attrs[ATTR.CRASH_TYPE] = attrs['crash.error_type'];
         }
@@ -302,7 +316,8 @@ export async function installNativeCrashReader(
     await ScoutCrash.clearPendingCrashes();
   } catch {}
 }
-function lastScreenOf(
+/** The screen of the last navigation breadcrumb in a trail. */
+export function lastScreenOf(
   crumbs: Array<{ type?: string; message?: string }> | undefined,
 ): string | null {
   if (!Array.isArray(crumbs)) return null;

@@ -33,4 +33,9 @@ internal class ScoutHangDetector(
     if (elapsedMs < recoveryMs) inHang = false
     return false
   }
+
+  /** Forgets an open hang, so the next one is reported again. */
+  fun reset() {
+    inHang = false
+  }
 }

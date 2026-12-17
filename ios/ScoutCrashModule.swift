@@ -108,23 +108,7 @@ public class ScoutCrashModule: Module {
         DispatchQueue.main.sync { self.mainThreadPort = ScoutThreadBacktrace.currentPort() }
       }
       self.hangWatchdog?.stop()
-      let wd = AppHangWatchdog(
-        label: "ui_hang",
-        thresholdMs: thresholdMs
-      ) { [weak self] elapsedMs, source in
-        guard let self = self else { return }
-        let frames = ScoutThreadBacktrace.capture(self.mainThreadPort)
-        let mainStack = frames.joined(separator: "\n")
-        var payload: [String: Any] = [
-          "durationMs": elapsedMs,
-          "thresholdMs": thresholdMs,
-          "source": source,
-        ]
-        if !mainStack.isEmpty {
-          payload["mainThreadStack"] = mainStack
-        }
-        self.sendEvent("ScoutUIHang", payload)
-      }
+      let wd = self.makeHangWatchdog(label: "ui_hang", event: "ScoutUIHang", thresholdMs: thresholdMs)
       self.hangWatchdog = wd
       wd.start()
     }
@@ -140,23 +124,7 @@ public class ScoutCrashModule: Module {
         DispatchQueue.main.sync { self.mainThreadPort = ScoutThreadBacktrace.currentPort() }
       }
       self.anrWatchdog?.stop()
-      let wd = AppHangWatchdog(
-        label: "anr",
-        thresholdMs: thresholdMs
-      ) { [weak self] elapsedMs, source in
-        guard let self = self else { return }
-        let frames = ScoutThreadBacktrace.capture(self.mainThreadPort)
-        let mainStack = frames.joined(separator: "\n")
-        var payload: [String: Any] = [
-          "durationMs": elapsedMs,
-          "thresholdMs": thresholdMs,
-          "source": source,
-        ]
-        if !mainStack.isEmpty {
-          payload["mainThreadStack"] = mainStack
-        }
-        self.sendEvent("ScoutAnr", payload)
-      }
+      let wd = self.makeHangWatchdog(label: "anr", event: "ScoutAnr", thresholdMs: thresholdMs)
       self.anrWatchdog = wd
       wd.start()
     }
@@ -235,6 +203,44 @@ public class ScoutCrashModule: Module {
       return totalCpu
     }
 
+  }
+}
+
+extension ScoutCrashModule {
+  /// The main thread's stack is read when the hang is detected, while it is
+  /// still stuck; the event goes to JS once, when the hang ends (or has run
+  /// long enough to report as it stands), with its real length.
+  private func makeHangWatchdog(label: String, event: String, thresholdMs: Int) -> AppHangWatchdog {
+    final class Pending { var stacks: [String: String] = [:] }
+    let pending = Pending()
+    return AppHangWatchdog(
+      label: label,
+      thresholdMs: thresholdMs,
+      onHangDetected: { [weak self] _, source in
+        guard let self = self else { return }
+        pending.stacks[source] = ScoutThreadBacktrace.capture(self.mainThreadPort).joined(separator: "\n")
+      },
+      onHangEnded: { [weak self] end in
+        guard let self = self else { return }
+        let nowNs = AppHangWatchdog.nowNs()
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        func epochMs(_ ns: UInt64) -> Double {
+          nowMs - Double(nowNs &- min(ns, nowNs)) / 1_000_000
+        }
+        var payload: [String: Any] = [
+          "durationMs": end.durationMs,
+          "thresholdMs": thresholdMs,
+          "source": end.source,
+          "detectionMs": end.detectionMs,
+          "durationSource": end.durationSource,
+          "hangStartEpochMs": epochMs(end.hangStartNs),
+          "hangEndEpochMs": epochMs(end.hangEndNs),
+        ]
+        if let stack = pending.stacks.removeValue(forKey: end.source), !stack.isEmpty {
+          payload["mainThreadStack"] = stack
+        }
+        self.sendEvent(event, payload)
+      })
   }
 }
 
