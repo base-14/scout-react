@@ -152,7 +152,9 @@ internal class ScoutAnrMonitor(
         t.graceUntilMs = nowMs + t.recoveryMs
         // That first oversleep was a freeze: not silence of the thread. Later
         // ones under the same heartbeat count, or starvation would hide hangs.
-        t.frozenMs = sleptMs - pollMs
+        // Only a silence that started before the sleep can contain it: one
+        // counted from a resume handled on this very poll does not.
+        t.frozenMs = if (since <= nowMs - sleptMs) sleptMs - pollMs else 0L
       }
     }
 

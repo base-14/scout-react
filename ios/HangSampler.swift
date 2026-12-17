@@ -56,8 +56,11 @@ struct HangSampler {
       graceUntilNs = nowNs + UInt64(Self.stallGraceMs) * 1_000_000
       // That first oversleep was a suspension, not silence of the thread.
       // Later ones under the same heartbeat count, or starvation would hide
-      // hangs.
-      frozenMs = sleptMs - pollMs
+      // hangs. Only a silence that started before the sleep can contain it:
+      // a heartbeat written during the oversleep starts a silence after it.
+      let sleptNs = UInt64(max(0, sleptMs)) * 1_000_000
+      let sleepStartNs = nowNs > sleptNs ? nowNs - sleptNs : 0
+      frozenMs = heartbeatNs <= sleepStartNs ? sleptMs - pollMs : 0
     }
     let forgiven = graceHeartbeatNs == heartbeatNs ? frozenMs : 0
     // A heartbeat newer than `nowNs` (written between the two reads) is no lag.

@@ -237,6 +237,25 @@ check(
   starved.events.contains { if case .detected = $0 { return true } else { return false } },
   "detects a hang under steady starvation")
 
+// The main thread answered once in the middle of a 20 s oversleep (only the
+// watchdog was starved) and then hung: its silence started after the
+// oversleep began, so none of the oversleep is forgiven.
+var answeredMidSleep = HangSampler(thresholdMs: 250, pollMs: 50)
+let base: UInt64 = 1_000_000_000_000
+_ = answeredMidSleep.onPoll(nowNs: base, sleptMs: 50, heartbeatNs: base)
+let wake = base + 20_000_000_000
+let midHeartbeat = wake - 100_000_000
+_ = answeredMidSleep.onPoll(nowNs: wake, sleptMs: 20_000, heartbeatNs: midHeartbeat)
+var midEvents: [HangSampler.Event] = []
+var tNs = wake
+for _ in 0..<12 {
+  tNs += 50_000_000
+  if let e = answeredMidSleep.onPoll(nowNs: tNs, sleptMs: 50, heartbeatNs: midHeartbeat) { midEvents.append(e) }
+}
+check(
+  midEvents.contains { if case .detected = $0 { return true } else { return false } },
+  "a hang that began during an oversleep is not hidden by it")
+
 var stuck = HangSim()
 stuck.blockedUntilMs = stuck.nowMs + 60_000
 stuck.run(30_000)

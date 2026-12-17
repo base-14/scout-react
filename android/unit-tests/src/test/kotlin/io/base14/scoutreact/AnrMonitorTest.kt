@@ -326,6 +326,23 @@ class AnrMonitorTest {
   }
 
   @Test
+  fun `a JS hang right after a resume seen on the freeze's own poll is still detected`() {
+    // Frozen in the background for 30 minutes; the resume is handled on the
+    // poll that wakes from that freeze. The freeze is not inside the silence
+    // counted from the resume, so nothing of it may be forgiven: a 20 s JS
+    // stall after it is an ANR.
+    val s = Sim()
+    s.run(2000)
+    s.jsPaused = true
+    s.blockJs(Long.MAX_VALUE / 4) // timers paused, then a real JS stall
+    s.run(1000)
+    s.jsPaused = false
+    s.poll(sleptMs = 30L * 60 * 1000)
+    s.run(20_000)
+    assertEquals(1, s.of<Detected>("js").size)
+  }
+
+  @Test
   fun `a watchdog started in the background judges no JS hang until resumed`() {
     val s = Sim()
     s.jsPaused = true
