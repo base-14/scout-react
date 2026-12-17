@@ -4,6 +4,7 @@ import type { Scout } from '../../core/scout';
 import { withSuppression } from '../soft-load';
 import { getCurrentScreen } from './navigation';
 import { lastScreenOf, releaseOfCrash, userOfCrash } from './native-crash';
+import { SESSION_AT_DELIVERY } from './metrickit';
 
 let RN: any = null;
 try {
@@ -16,6 +17,8 @@ export interface ScoutCrashAnrApi {
   notifyJsAlive?(): Promise<void>;
   getPendingAnrReports?(): Promise<Array<Record<string, unknown>>>;
   ackAnrReport?(reportId: string): Promise<void>;
+  setAnrReportSent?(reportId: string, sent: boolean): Promise<void>;
+  clearAnrReports?(): Promise<void>;
   addListener?(event: string, cb: (payload: AnrPayload) => void): { remove: () => void };
 }
 
@@ -31,6 +34,8 @@ export interface AnrPayload {
   durationSource?: string;
   hangStartEpochMs?: number;
   hangEndEpochMs?: number;
+  recovered?: string;
+  jsAlsoUnresponsive?: boolean;
 }
 
 export interface AnrDetectorOptions {
@@ -63,6 +68,23 @@ export function anrMessage(source: string): string {
 /** Report keys kept off the span: the span's own start and end carry them. */
 const REPORT_ONLY_KEYS = new Set(['anr.hang_start_ms', 'anr.hang_end_ms']);
 
+/**
+ * Deletes saved ANR reports when ANR detection is off: nothing would ever
+ * send them. `module` stands in for the native module in tests.
+ */
+export function clearSavedAnrReports(module?: ScoutCrashAnrApi | null): void {
+  let ScoutCrash: ScoutCrashAnrApi | null = module ?? null;
+  if (module === undefined) {
+    try {
+      const ExpoModules = withSuppression(() => require('expo-modules-core'));
+      ScoutCrash = ExpoModules?.requireOptionalNativeModule?.('ScoutCrash') ?? null;
+    } catch {}
+  }
+  try {
+    void ScoutCrash?.clearAnrReports?.();
+  } catch {}
+}
+
 export async function installNativeAnrDetector(
   scout: Scout,
   thresholdMs: number,
@@ -81,6 +103,18 @@ export async function installNativeAnrDetector(
     return () => {};
   }
   const module = ScoutCrash;
+  const setSent = (ids: string[], sent: boolean) => {
+    if (typeof module.setAnrReportSent !== 'function') return;
+    for (const id of ids) {
+      try {
+        void module.setAnrReportSent(id, sent);
+      } catch {}
+    }
+  };
+  // The spans are with the exporter: marked sent right away, since during a
+  // main-thread hang the app may be killed before the export is confirmed
+  // (a report left marked sent is not replayed). Acknowledged once the
+  // export succeeds; unmarked when it fails, so a later launch replays it.
   const acknowledge = (ids: string[]) => {
     if (ids.length === 0 || typeof module.ackAnrReport !== 'function') return;
     const ack = () => {
@@ -94,14 +128,17 @@ export async function installNativeAnrDetector(
       ack();
       return;
     }
+    setSent(ids, true);
     let flushed: Promise<unknown>;
     try {
       flushed = options.flushTraces();
     } catch {
+      setSent(ids, false);
       return;
     }
     Promise.resolve(flushed).then(ack, () => {
       if (options.ackOnExportFailure) ack();
+      else setSent(ids, false);
     });
   };
   const sub = module.addListener?.('ScoutAnr', (payload: AnrPayload) => {
@@ -128,6 +165,11 @@ export async function installNativeAnrDetector(
     if (typeof payload?.durationSource === 'string' && payload.durationSource) {
       attrs[ATTR.ANR_DURATION_SOURCE] = payload.durationSource;
     }
+    if (payload?.recovered === 'true' || payload?.recovered === 'false') {
+      attrs[ATTR.ANR_RECOVERED] = payload.recovered;
+    }
+    if (payload?.jsAlsoUnresponsive === true)
+      attrs[ATTR.ANR_JS_ALSO_UNRESPONSIVE] = 'true';
     const reportId = typeof payload?.reportId === 'string' ? payload.reportId : '';
     if (reportId) attrs[ATTR.ANR_REPORT_ID] = reportId;
     if (
@@ -142,6 +184,9 @@ export async function installNativeAnrDetector(
     if (typeof payload?.threadCount === 'number' && payload.threadCount > 0) {
       attrs[ATTR.ANR_THREAD_COUNT] = payload.threadCount;
     }
+    // Disabled meanwhile: the span is not sent, so the saved report stays for
+    // a later launch (dated while enabled, it is replayed then).
+    if (!scout.enabled) return;
     try {
       // The hang belongs in the span's duration, not only in an attribute.
       // The native side says when it started and ended; an older one doesn't,
@@ -196,7 +241,8 @@ async function replayPendingAnrReports(
   module: ScoutCrashAnrApi,
   acknowledge: (ids: string[]) => void,
 ): Promise<void> {
-  if (typeof module.getPendingAnrReports !== 'function') return;
+  // Claiming a report counts a delivery attempt: only when it can be sent.
+  if (typeof module.getPendingAnrReports !== 'function' || !scout.enabled) return;
   let reports: Array<Record<string, unknown>>;
   try {
     reports = (await module.getPendingAnrReports()) ?? [];
@@ -207,7 +253,9 @@ async function replayPendingAnrReports(
   for (const report of reports) {
     const reportId = String(report[ATTR.ANR_REPORT_ID] ?? '');
     if (!reportId) continue;
-    // Saved while RUM was disabled: dropped, never sent.
+    // Disabled while replaying: the rest wait for the next launch.
+    if (!scout.enabled) break;
+    // Dated in a disabled period: dropped on purpose, like a crash report.
     if (scout.crashHappenedWhileDisabled(report)) {
       done.push(reportId);
       continue;
@@ -233,6 +281,9 @@ function emitReplayedAnr(scout: Scout, report: Record<string, unknown>): void {
   attrs[ATTR.CRASH_TYPE] = 'anr';
   attrs[ATTR.ERROR_MESSAGE] = anrMessage(source);
   attrs[ATTR.ANR_DELIVERY] = ANR_DELIVERY_NEXT_LAUNCH;
+  // The OS's own thread dump, when it killed the app for this hang.
+  const tombstone = report[ATTR.CRASH_TOMBSTONE];
+  if (typeof tombstone === 'string' && tombstone) attrs[ATTR.CRASH_TOMBSTONE] = tombstone;
   const crumbs =
     typeof report[ATTR.BREADCRUMBS] === 'string' ? report[ATTR.BREADCRUMBS] : '';
   if (crumbs) {
@@ -248,6 +299,8 @@ function emitReplayedAnr(scout: Scout, report: Record<string, unknown>): void {
   const sessionId = report['crash.previous_session_id'];
   const sessionStart = report['crash.session_started_at'];
   if (typeof sessionId === 'string' && sessionId) common[ATTR.SESSION_ID] = sessionId;
+  // Saved before any session was known: the delivering one stands in.
+  else attrs['crash.session_source'] = SESSION_AT_DELIVERY;
   if (typeof sessionStart === 'string' && sessionStart) {
     common[ATTR.SESSION_START_TIME] = sessionStart;
   }

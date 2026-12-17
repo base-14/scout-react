@@ -202,6 +202,19 @@ suspended.poll(sleptMs: 20_000)
 suspended.run(2_000)
 check(suspended.events.isEmpty, "does not report a suspended process's idle main thread as hung")
 
+var stuckAcrossSuspend = HangSim()
+stuckAcrossSuspend.run(200)
+stuckAcrossSuspend.blockedUntilMs = stuckAcrossSuspend.nowMs + 60_000
+stuckAcrossSuspend.poll(sleptMs: 20_000)
+stuckAcrossSuspend.poll()
+check(stuckAcrossSuspend.events.isEmpty, "waits a grace window after a suspension before opening a hang")
+stuckAcrossSuspend.run(600)
+if case .detected(let detectionMs, _)? = stuckAcrossSuspend.events.first {
+  check(detectionMs >= 20_000, "judges a thread still stuck after the grace window on its full silence")
+} else {
+  check(false, "reports a hang that outlasts the grace window")
+}
+
 var stuck = HangSim()
 stuck.blockedUntilMs = stuck.nowMs + 60_000
 stuck.run(30_000)

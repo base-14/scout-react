@@ -177,7 +177,7 @@ Every auto-instrumentation can be turned off independently. All default to `true
 | `enableConnectivityTracking` | `true` | Network type changes (`wifi` → `cellular`), connection quality. |
 | `enablePerformanceMetrics` | `true` | Memory and CPU samples. |
 | `enableLongTaskDetection` | `true` | JS long tasks > `longTaskThresholdMs`. Emits `long_task` spans, and `frozen_frame` spans for tasks ≥ 700 ms. Web reads Long Animation Frames where the browser has them (Chrome 123+) and `longtask` entries elsewhere, never both. Time the page spent hidden, frozen or suspended is not a long task: entries overlapping it are dropped, and `frozen_frame.duration` is capped at `frozenFrameMaxMs`. |
-| `enableAnrDetection` | `true` | RN Android App-Not-Responding watchdog (main and JS threads). Emits an `anr` span when the hang ends, or on the next launch if the app died in it. |
+| `enableAnrDetection` | `true` | RN Android App-Not-Responding watchdog (main and JS threads), running while the SDK is enabled. Emits an `anr` span when the hang ends, or on the next launch if the app died in it. `false` also deletes ANR reports saved by earlier launches. |
 | `enableFrameMetrics` | **`false`** | RN frame rate, slow frames, frozen frames. Emits `react_native.frame.*` metrics + `frozen_frame` spans. Opt-in: highest-volume signal the SDK produces. |
 | `enableMemoryMetrics` | **`false`** | RN/web process memory sampling. Emits `*.memory.*` metrics. Opt-in. |
 | `enableCpuMetrics` | **`false`** | RN CPU usage sampling. Emits `react_native.cpu.usage`. Opt-in. |

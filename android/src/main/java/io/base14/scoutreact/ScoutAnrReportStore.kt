@@ -1,5 +1,6 @@
 package io.base14.scoutreact
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -12,6 +13,10 @@ import java.io.File
  * OS killing a JS-thread hang) or an export that failed lost it. The next
  * launch replays whatever is still here.
  *
+ * A short ledger of delivered reports (pid and hang start) outlives them, so
+ * the OS's exit record of an ANR kill that a report already covers can be
+ * recognised on the next launch ([coverExitAnr]).
+ *
  * Kept apart from `scout-crash/pending`, which the crash reader clears
  * wholesale. Free of Android imports so it can be unit-tested on the JVM.
  */
@@ -21,14 +26,16 @@ internal class ScoutAnrReportStore(
 ) {
   @Synchronized
   fun write(id: String, report: JSONObject) {
+    if (!SAFE_ID.matches(id)) return
     try {
       dir.mkdirs()
-      val tmp = File(dir, "$id.json.tmp")
+      val tmp = File(dir, "$id$TMP_SUFFIX")
       tmp.writeText(report.toString())
       if (!tmp.renameTo(file(id))) {
         file(id).writeText(report.toString())
         tmp.delete()
       }
+      prune(keep = id)
     } catch (_: Throwable) {
     }
   }
@@ -36,13 +43,41 @@ internal class ScoutAnrReportStore(
   /** Merges [fields] into a saved report; nothing when it is already gone. */
   @Synchronized
   fun update(id: String, fields: Map<String, Any>) {
+    if (!SAFE_ID.matches(id)) return
     val report = read(file(id)) ?: return
     for ((k, v) in fields) report.put(k, v)
     write(id, report)
   }
 
+  /** The report's span went out (or was dropped on purpose): forget it. */
   @Synchronized
-  fun delete(id: String) {
+  fun acknowledge(id: String) {
+    if (!SAFE_ID.matches(id)) return
+    val report = read(file(id))
+    if (report != null) {
+      remember(report.optInt(PID, -1), report.optLong(HANG_START_MS, 0L))
+    }
+    discard(id)
+  }
+
+  /**
+   * JS handed the report's span to the exporter ([sent]), or the export
+   * failed (not [sent]). A report left marked sent by a process that died
+   * before the export was confirmed is not replayed: it most likely went out
+   * (a hang the app is killed in usually blocks only the confirmation), and
+   * sending it again would count it twice.
+   */
+  @Synchronized
+  fun setSent(id: String, sent: Boolean) {
+    if (!SAFE_ID.matches(id)) return
+    val report = read(file(id)) ?: return
+    if (sent) report.put(SENT, true) else report.remove(SENT)
+    write(id, report)
+  }
+
+  /** Deletes a report that will never be sent. */
+  @Synchronized
+  fun discard(id: String) {
     if (!SAFE_ID.matches(id)) return
     try {
       file(id).delete()
@@ -50,28 +85,52 @@ internal class ScoutAnrReportStore(
     }
   }
 
+  /** Deletes every report and the ledger: ANR detection was turned off. */
+  @Synchronized
+  fun clear() {
+    try {
+      dir.listFiles()?.forEach { it.delete() }
+    } catch (_: Throwable) {
+    }
+  }
+
   /**
-   * Reports written by other processes, oldest first, each counted as one
-   * more delivery attempt. Reports past [MAX_ATTEMPTS] or older than
-   * [MAX_AGE_MS] are deleted instead: one that keeps failing must not be
-   * replayed forever. This process's own reports are still being handled.
+   * Reports this process may replay, oldest first, each counted as one more
+   * delivery attempt and marked as claimed by [currentPid].
+   *
+   * Left out: this process's own reports (still being handled) and reports it
+   * already claimed (a JS reload installs the reader again; the first replay's
+   * ack may still be in flight). Deleted instead: reports past [MAX_ATTEMPTS]
+   * or older than [MAX_AGE_MS], so one that keeps failing is not replayed
+   * forever, unreadable ones and temp files a dying write left behind.
    */
   @Synchronized
   fun takePending(currentPid: Int): List<JSONObject> {
     val files = try {
-      dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+      dir.listFiles { f -> f.isFile }
     } catch (_: Throwable) {
       null
     } ?: return emptyList()
     val now = nowMs()
     val out = ArrayList<JSONObject>()
     for (f in files.sortedBy { it.lastModified() }) {
+      if (f.name.endsWith(TMP_SUFFIX)) {
+        f.delete()
+        continue
+      }
+      if (!f.name.endsWith(".json")) continue
       val report = read(f)
       if (report == null) {
         f.delete()
         continue
       }
       if (report.optInt(PID, -1) == currentPid) continue
+      if (report.optInt(CLAIMED_BY, -1) == currentPid) continue
+      if (report.optBoolean(SENT, false)) {
+        remember(report.optInt(PID, -1), report.optLong(HANG_START_MS, 0L))
+        f.delete()
+        continue
+      }
       val attempts = report.optInt(ATTEMPTS, 0) + 1
       val writtenAt = report.optLong(WRITTEN_AT, 0L)
       if (attempts > MAX_ATTEMPTS || (writtenAt > 0 && now - writtenAt > MAX_AGE_MS)) {
@@ -79,10 +138,77 @@ internal class ScoutAnrReportStore(
         continue
       }
       report.put(ATTEMPTS, attempts)
+      report.put(CLAIMED_BY, currentPid)
+      report.remove(SENT)
       write(f.name.removeSuffix(".json"), report)
       out += report
     }
     return out
+  }
+
+  /**
+   * Whether an ANR report covers the OS's exit record of [pid] killed for an
+   * ANR at [deathMs]: one saved by that process whose hang started at most
+   * [EXIT_MATCH_WINDOW_MS] before it, still waiting here or already
+   * delivered. A waiting one takes the record's [tombstone] (the OS's dump of
+   * every thread) and is marked unrecovered, so the one span sent has both.
+   */
+  @Synchronized
+  fun coverExitAnr(pid: Int, deathMs: Long, tombstone: String?): Boolean {
+    fun matches(reportPid: Int, hangStart: Long) =
+      reportPid == pid && hangStart > 0 && hangStart <= deathMs &&
+        deathMs - hangStart <= EXIT_MATCH_WINDOW_MS
+    val files = try {
+      dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+    } catch (_: Throwable) {
+      null
+    } ?: emptyArray()
+    for (f in files) {
+      val report = read(f) ?: continue
+      if (!matches(report.optInt(PID, -1), report.optLong(HANG_START_MS, 0L))) continue
+      if (!tombstone.isNullOrEmpty()) report.put(TOMBSTONE, tombstone)
+      report.put(ScoutAnrReporter.RECOVERED, "false")
+      report.put(KILLED_BY_OS, "true")
+      write(f.name.removeSuffix(".json"), report)
+      return true
+    }
+    val ledger = readLedger()
+    for (i in 0 until ledger.length()) {
+      val e = ledger.optJSONObject(i) ?: continue
+      if (matches(e.optInt("pid", -1), e.optLong("hang_start_ms", 0L))) return true
+    }
+    return false
+  }
+
+  private fun remember(pid: Int, hangStart: Long) {
+    if (pid < 0 || hangStart <= 0) return
+    try {
+      val old = readLedger()
+      val out = JSONArray()
+      val from = maxOf(0, old.length() - (MAX_LEDGER - 1))
+      for (i in from until old.length()) out.put(old.get(i))
+      out.put(JSONObject().put("pid", pid).put("hang_start_ms", hangStart))
+      dir.mkdirs()
+      File(dir, LEDGER).writeText(out.toString())
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun readLedger(): JSONArray = try {
+    val f = File(dir, LEDGER)
+    if (f.exists()) JSONArray(f.readText()) else JSONArray()
+  } catch (_: Throwable) {
+    JSONArray()
+  }
+
+  /** Keeps the newest [MAX_REPORTS]; a hang storm must not fill the disk. */
+  private fun prune(keep: String) {
+    val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return
+    if (files.size <= MAX_REPORTS) return
+    files.filter { it.name != "$keep.json" }
+      .sortedBy { it.lastModified() }
+      .take(files.size - MAX_REPORTS)
+      .forEach { it.delete() }
   }
 
   private fun file(id: String) = File(dir, "$id.json")
@@ -96,10 +222,21 @@ internal class ScoutAnrReportStore(
   companion object {
     const val REPORT_ID = "anr.report_id"
     const val PID = "crash.pid"
+    const val HANG_START_MS = "anr.hang_start_ms"
+    const val TOMBSTONE = "crash.tombstone"
+    const val KILLED_BY_OS = "anr.killed_by_os"
     const val ATTEMPTS = "scout.delivery_attempts"
+    const val CLAIMED_BY = "scout.claimed_by_pid"
+    const val SENT = "scout.sent"
     const val WRITTEN_AT = "scout.written_at"
     const val MAX_ATTEMPTS = 3
     const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+    const val MAX_REPORTS = 20
+    const val MAX_LEDGER = 20
+    /** How long after a hang starts the OS may still kill the app for it. */
+    const val EXIT_MATCH_WINDOW_MS = 30L * 60 * 1000
+    private const val TMP_SUFFIX = ".json.tmp"
+    private const val LEDGER = "delivered.ledger"
 
     /** Ids come back from JS: never let one name a path outside the store. */
     private val SAFE_ID = Regex("[A-Za-z0-9_-]{1,64}")

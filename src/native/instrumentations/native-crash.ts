@@ -19,6 +19,7 @@ import {
   saveRecentInProcessCrashes,
 } from './metrickit';
 import {
+  EXIT_INFO_SOURCE,
   asAndroidCrash,
   findExitInfoDuplicates,
   loadRecentAndroidCrashes,
@@ -197,6 +198,10 @@ export async function installNativeCrashReader(
           if (lastScreen) attrs['crash.last_screen'] = lastScreen;
         } catch {}
         Object.assign(attrs, drainProvenance);
+        // The OS's record of an ANR kill: named as the other SDKs name it.
+        if (crashType === 'anr' && report['crash.source'] === EXIT_INFO_SOURCE) {
+          attrs[ATTR.ANR_SOURCE] = EXIT_INFO_SOURCE;
+        }
         if (typeof attrs['crash.error_type'] === 'string' && attrs['crash.error_type']) {
           attrs[ATTR.CRASH_TYPE] = attrs['crash.error_type'];
         }

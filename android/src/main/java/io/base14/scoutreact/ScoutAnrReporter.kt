@@ -32,7 +32,7 @@ internal class ScoutAnrReporter(
   private class Open(
     val id: String,
     val detectionMs: Long,
-    val hangStartWallMs: Long,
+    val jsAlsoUnresponsive: Boolean,
     val dump: Map<String, Any>,
   )
 
@@ -46,17 +46,21 @@ internal class ScoutAnrReporter(
         store?.update(it.id, mapOf(DURATION_MS to event.durationMs))
       }
       is ScoutAnrMonitor.Ended -> ended(event)
+      is ScoutAnrMonitor.Discarded -> open.remove(event.source)?.let { store?.discard(it.id) }
     }
   }
 
   private fun detected(e: ScoutAnrMonitor.Detected) {
-    val dump = try {
-      captureStack(e.source)
-    } catch (_: Throwable) {
-      emptyMap()
+    val dump = capture(e.source).toMutableMap()
+    // The JS thread was past the threshold too: its stack goes along, since
+    // the main hang alone may not explain it.
+    if (e.jsAlsoUnresponsive) {
+      val jsThreads = capture(ScoutAnrMonitor.SOURCE_JS)[THREADS_KEY] as? String
+      val merged = mergeThreads(dump[THREADS_KEY] as? String, jsThreads)
+      if (merged != null) dump[THREADS_KEY] = merged
     }
     val hangStartWall = toWall(e.hangStartMs)
-    val o = Open(UUID.randomUUID().toString(), e.detectionMs, hangStartWall, dump)
+    val o = Open(UUID.randomUUID().toString(), e.detectionMs, e.jsAlsoUnresponsive, dump)
     open[e.source] = o
     val report = JSONObject().apply {
       put(ScoutAnrReportStore.REPORT_ID, o.id)
@@ -68,6 +72,8 @@ internal class ScoutAnrReporter(
       put(DURATION_MS, e.detectionMs)
       // What a replay says unless the hang is seen to end first.
       put(DURATION_SOURCE, ScoutAnrMonitor.DURATION_PROCESS_EXIT)
+      put(RECOVERED, "false")
+      if (e.jsAlsoUnresponsive) put(JS_ALSO_UNRESPONSIVE, "true")
       put(HANG_START_MS, hangStartWall)
       // Read by the JS side's disabled-period check, like a crash report's.
       put(CRASH_TIMESTAMP, hangStartWall.toString())
@@ -83,14 +89,26 @@ internal class ScoutAnrReporter(
   private fun ended(e: ScoutAnrMonitor.Ended) {
     val o = open.remove(e.source) ?: return
     val endWall = toWall(e.endMs)
+    val recovered = if (e.durationSource == ScoutAnrMonitor.DURATION_HANG_END) "true" else "false"
+    // The span covers the length reported, which for a JS hang leaves out
+    // time the main thread was blocked: it ends at the end and starts that
+    // long before.
+    val startWall = endWall - e.durationMs
     store?.update(
       o.id,
       mapOf(
         DURATION_MS to e.durationMs,
         DURATION_SOURCE to e.durationSource,
+        RECOVERED to recovered,
+        HANG_START_MS to startWall,
         HANG_END_MS to endWall,
       ),
     )
+    // Sent while the main thread is still hung: JS can take the event and
+    // export the span, but cannot call back into native to mark it sent
+    // until main is free, and the app is often killed first. Marked here, so
+    // a kill doesn't make the next launch send it a second time.
+    if (e.durationSource == ScoutAnrMonitor.DURATION_ONGOING) store?.setSent(o.id, true)
     val payload = HashMap<String, Any>()
     payload["durationMs"] = e.durationMs
     payload["thresholdMs"] = thresholdMs
@@ -98,11 +116,19 @@ internal class ScoutAnrReporter(
     payload["reportId"] = o.id
     payload["detectionMs"] = o.detectionMs
     payload["durationSource"] = e.durationSource
-    payload["hangStartEpochMs"] = o.hangStartWallMs
+    payload["recovered"] = recovered
+    if (o.jsAlsoUnresponsive) payload["jsAlsoUnresponsive"] = true
+    payload["hangStartEpochMs"] = startWall
     payload["hangEndEpochMs"] = endWall
     o.dump[MAIN_STACK_KEY]?.let { payload["mainThreadStack"] = it }
     o.dump[THREADS_KEY]?.let { payload["threadsJson"] = it }
     send(payload)
+  }
+
+  private fun capture(source: String): Map<String, Any> = try {
+    captureStack(source)
+  } catch (_: Throwable) {
+    emptyMap()
   }
 
   /** An uptime instant on the wall clock, as of now. */
@@ -116,12 +142,37 @@ internal class ScoutAnrReporter(
     const val DURATION_SOURCE = "anr.duration_source"
     const val HANG_START_MS = "anr.hang_start_ms"
     const val HANG_END_MS = "anr.hang_end_ms"
+    const val RECOVERED = "anr.recovered"
+    const val JS_ALSO_UNRESPONSIVE = "anr.js_also_unresponsive"
     const val MAIN_THREAD_STACK = "anr.main_thread_stack"
     const val THREADS_JSON = "anr.threads_json"
     const val BREADCRUMBS = "breadcrumbs"
     const val CRASH_TIMESTAMP = "crash.timestamp"
     private const val MAIN_STACK_KEY = "main_thread_stack"
     private const val THREADS_KEY = "threads_json"
+
+    /**
+     * [main]'s `threads_json` with the JS thread's entries added; null when
+     * there is nothing to add (no JS thread found falls back to main).
+     */
+    fun mergeThreads(main: String?, js: String?): String? {
+      if (main.isNullOrBlank() || js.isNullOrBlank()) return null
+      return try {
+        val out = org.json.JSONArray(main)
+        val names = (0 until out.length()).map { out.optJSONObject(it)?.optString("name") }.toSet()
+        val extra = org.json.JSONArray(js)
+        var added = false
+        for (i in 0 until extra.length()) {
+          val t = extra.optJSONObject(i) ?: continue
+          if (t.optString("name") in names) continue
+          out.put(t)
+          added = true
+        }
+        if (added) out.toString() else null
+      } catch (_: Throwable) {
+        null
+      }
+    }
 
     /** A saved report's top-level values, for handing to JS. */
     fun toMap(report: JSONObject): Map<String, Any?> {
