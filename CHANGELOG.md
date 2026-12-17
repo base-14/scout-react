@@ -27,13 +27,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `anr.delivery` = `next_launch` (and `crash.session_source` = `delivery` when
   it saved no session). A report is tried on three launches at most, once per
   process, dropped after seven days, and at most 20 are kept. With the offline
-  buffer on, a failed export is left to it instead. A report already handed
-  to the exporter when the process died is not sent again.
+  buffer on, a failed export is left to it instead. A report whose export was
+  started but not confirmed when the process died (during a main-thread hang
+  the confirmation waits for the main thread, so a kill mid-hang often lands
+  first) is sent again with the same `anr.report_id` and
+  `anr.possibly_duplicate` = `"true"`: an ANR may then appear twice, but is
+  not lost.
 - **Android: an ANR the OS kills the app for counts once.** The OS's
   ApplicationExitInfo record of the kill (Android 11+) used to arrive as a
-  `native_crash` next to the ANR. When a saved ANR report of the same process
+  `native_crash` next to the ANR. When a saved report of the same process
   covers it, the record is dropped and the OS's thread dump moves onto the
-  ANR span as `crash.tombstone`, with `anr.killed_by_os` = `"true"`.
+  ANR span as `crash.tombstone`, with `anr.killed_by_os` = `"true"`. Only a
+  main-thread hang that never recovered covers a kill, the latest one that
+  started before it (within 30 minutes); a delivered one covers it through a
+  short ledger of the last 20.
 - ANR spans carry `crash.type` = `anr`, `error.message` and `anr.source` =
   `watchdog`, as the native Android and iOS SDKs send them, so they get a
   crash-group title and show up in `scout rum crashes --kind anr`.
@@ -72,15 +79,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   main thread was blocked no longer counts against the JS thread.
 - **Android: backgrounding the app no longer produces a JS-thread ANR.**
   React Native pauses JS timers in the background, the heartbeat included.
-  The JS thread is not judged while the app is in the background, and the
-  heartbeat restarts when it returns.
+  No new JS hang is opened while the app is in the background (also when the
+  watchdog starts there), and the heartbeat restarts when it returns. A JS
+  hang already detected when the app goes to the background is still
+  reported, as `ongoing`.
 - **No false ANRs after the whole app was frozen.** When the process is
   frozen or starved (the cached-app freezer, a debugger pause, an overloaded
   device, an iOS app resumed from the background), the watchdog stops too, and
   on waking it saw heartbeats many seconds old from threads that were idle.
   After the watchdog oversleeps by more than 500 ms, detection now waits one
   recovery window: a thread that answers in it was not hung, and one that
-  does not is judged on its full silence. On Android and for iOS UI hangs.
+  does not is judged on its full silence. The window is granted once per
+  heartbeat, so a device starved for good still reports a real hang. On
+  Android and for iOS UI hangs.
 
 - **Android: the ANR watchdog no longer crashes the app it is watching.** When
   it detected a hang it read every thread's stack (`Thread.getAllStackTraces()`),

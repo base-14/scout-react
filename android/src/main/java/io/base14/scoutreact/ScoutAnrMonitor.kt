@@ -12,7 +12,9 @@ package io.base14.scoutreact
  *   (cached-app freezer, a debugger pause, an overloaded device) and the
  *   threads it watches had no chance to answer either. Detection then waits
  *   one recovery window; a thread that answers in it was never hung, and one
- *   that does not is judged on its full silence, freeze included.
+ *   that does not is judged on its full silence, freeze included. The window
+ *   is granted once per heartbeat, so steady starvation cannot hold
+ *   detection off.
  * - For the JS thread, time the main thread was blocked. The JS heartbeat is a
  *   JS timer, and React Native drives timers from the main thread, so a main
  *   hang silences it too and every main hang also looked like a JS hang. The
@@ -21,8 +23,8 @@ package io.base14.scoutreact
  *   ([Detected.jsAlsoUnresponsive]).
  *
  * While JS tracking is paused (the app is in the background, where React
- * Native stops its timers) the JS thread is not judged, and a JS hang open
- * when the pause starts is dropped ([Discarded]).
+ * Native stops its timers) no new JS hang is opened; a JS hang already
+ * detected when the pause starts is reported as it stands (`ongoing`).
  *
  * A hang is reported once, when the thread answers again ([Ended] with its
  * real length), or, for the main thread, once it has lasted [REPORT_AFTER_MS]
@@ -60,9 +62,6 @@ internal class ScoutAnrMonitor(
     val endMs: Long,
   ) : Event()
 
-  /** An open hang that no longer counts (JS tracking paused): drop its report. */
-  data class Discarded(override val source: String) : Event()
-
   private inner class ThreadState(
     val source: String,
     val recoveryMs: Long,
@@ -72,6 +71,7 @@ internal class ScoutAnrMonitor(
     var seenHeartbeatMs = Long.MIN_VALUE
     var mainBlockedAtHeartbeat = 0L
     var graceUntilMs = Long.MIN_VALUE
+    var graceHeartbeatMs = Long.MIN_VALUE
     var hangStartMs = 0L
     var hangMainBlockedAtStart = 0L
     var detectionMs = 0L
@@ -113,20 +113,32 @@ internal class ScoutAnrMonitor(
     observe(js, jsHeartbeatMs, blockedBefore)
     val stalled = sleptMs - pollMs > STALL_TOLERANCE_MS
     if (stalled) {
-      for (t in arrayOf(main, js)) t.graceUntilMs = nowMs + t.recoveryMs
+      // Once per heartbeat: under steady starvation every poll oversleeps,
+      // and re-arming each time would hold detection off forever. A thread
+      // that has not answered since its last grace is judged on its silence.
+      for (t in arrayOf(main, js)) {
+        if (t.graceHeartbeatMs == t.seenHeartbeatMs) continue
+        t.graceHeartbeatMs = t.seenHeartbeatMs
+        t.graceUntilMs = nowMs + t.recoveryMs
+      }
     }
 
     val events = ArrayList<Event>(2)
     val mainElapsed = (nowMs - mainHeartbeatMs).coerceAtLeast(0L)
-    // A stalled poll's oversleep is not counted: nobody ran then.
-    if (mainElapsed >= MAIN_RECOVERY_MS && !stalled) mainBlockedTotalMs += sleptMs
+    // Counted even for an oversleeping poll: the JS heartbeat couldn't run
+    // while main hadn't answered either way.
+    if (mainElapsed >= MAIN_RECOVERY_MS) mainBlockedTotalMs += sleptMs
     // A main hang stops the JS heartbeat too (its timer runs off main's
     // frames), so only a JS heartbeat already stale when main last answered
     // says the JS thread was stuck as well.
     val jsStaleBeforeMain = !jsPaused && mainHeartbeatMs - jsHeartbeatMs > jsStaleSlackMs
     sample(main, mainElapsed, nowMs, mainHeartbeatMs, events, jsStaleBeforeMain)
     if (jsPaused) {
-      if (js.detector.inHang && !js.reported) events += Discarded(SOURCE_JS)
+      // A JS hang already detected stays a hang: reported as it stands.
+      // Only new ones aren't judged while paused.
+      if (js.detector.inHang && !js.reported) {
+        events += Ended(SOURCE_JS, js.durationMs, DURATION_ONGOING, nowMs)
+      }
       js.detector.reset()
       js.reported = false
     } else {

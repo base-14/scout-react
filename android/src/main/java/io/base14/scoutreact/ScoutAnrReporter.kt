@@ -46,7 +46,6 @@ internal class ScoutAnrReporter(
         store?.update(it.id, mapOf(DURATION_MS to event.durationMs))
       }
       is ScoutAnrMonitor.Ended -> ended(event)
-      is ScoutAnrMonitor.Discarded -> open.remove(event.source)?.let { store?.discard(it.id) }
     }
   }
 
@@ -94,21 +93,15 @@ internal class ScoutAnrReporter(
     // time the main thread was blocked: it ends at the end and starts that
     // long before.
     val startWall = endWall - e.durationMs
-    store?.update(
-      o.id,
-      mapOf(
-        DURATION_MS to e.durationMs,
-        DURATION_SOURCE to e.durationSource,
-        RECOVERED to recovered,
-        HANG_START_MS to startWall,
-        HANG_END_MS to endWall,
-      ),
+    val fields = mutableMapOf<String, Any>(
+      DURATION_MS to e.durationMs,
+      DURATION_SOURCE to e.durationSource,
+      RECOVERED to recovered,
+      HANG_START_MS to startWall,
     )
-    // Sent while the main thread is still hung: JS can take the event and
-    // export the span, but cannot call back into native to mark it sent
-    // until main is free, and the app is often killed first. Marked here, so
-    // a kill doesn't make the next launch send it a second time.
-    if (e.durationSource == ScoutAnrMonitor.DURATION_ONGOING) store?.setSent(o.id, true)
+    // Only a hang that ended has an end; an ongoing one was still going.
+    if (recovered == "true") fields[HANG_END_MS] = endWall
+    store?.update(o.id, fields)
     val payload = HashMap<String, Any>()
     payload["durationMs"] = e.durationMs
     payload["thresholdMs"] = thresholdMs

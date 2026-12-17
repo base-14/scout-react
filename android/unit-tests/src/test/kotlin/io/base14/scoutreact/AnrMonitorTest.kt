@@ -1,7 +1,6 @@
 package io.base14.scoutreact
 
 import io.base14.scoutreact.ScoutAnrMonitor.Detected
-import io.base14.scoutreact.ScoutAnrMonitor.Discarded
 import io.base14.scoutreact.ScoutAnrMonitor.Ended
 import io.base14.scoutreact.ScoutAnrMonitor.Event
 import io.base14.scoutreact.ScoutAnrMonitor.Progress
@@ -216,17 +215,43 @@ class AnrMonitorTest {
   }
 
   @Test
-  fun `the JS thread is not judged while paused and an open JS hang is dropped`() {
+  fun `a JS hang open when the app goes to the background is kept, as ongoing`() {
     val s = Sim()
     s.run(2000)
     s.blockJs(60_000)
-    s.run(6000)
+    s.run(8000)
     assertEquals(1, s.of<Detected>("js").size)
     s.jsPaused = true
     s.run(20_000)
-    assertEquals(1, s.of<Discarded>("js").size)
-    assertTrue(s.of<Ended>("js").isEmpty())
+    val ended = s.of<Ended>("js").single()
+    assertEquals(ScoutAnrMonitor.DURATION_ONGOING, ended.durationSource)
+    assertTrue(ended.durationMs >= 5000)
     assertEquals("no new JS hang while paused", 1, s.of<Detected>("js").size)
+  }
+
+  @Test
+  fun `a watchdog started in the background judges no JS hang until resumed`() {
+    val s = Sim()
+    s.jsPaused = true
+    s.blockJs(30_000) // timers paused from the outset
+    s.run(30_000)
+    assertTrue("events: ${s.events}", s.events.isEmpty())
+    s.jsPaused = false
+    s.jsHb = s.now
+    s.run(5000)
+    assertTrue("events: ${s.events}", s.events.isEmpty())
+  }
+
+  @Test
+  fun `steady starvation does not hold detection off`() {
+    // Every poll oversleeps by more than the tolerance; the main thread is
+    // really stuck. Grace is granted once per heartbeat, not on every poll.
+    val s = Sim()
+    s.run(1000)
+    s.blockMain(120_000)
+    repeat(20) { s.poll(sleptMs = 800) }
+    assertEquals(1, s.of<Detected>("main").size)
+    assertTrue("main explains the JS silence", s.of<Detected>("js").isEmpty())
   }
 
   @Test

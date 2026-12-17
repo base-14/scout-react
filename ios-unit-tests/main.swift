@@ -215,6 +215,16 @@ if case .detected(let detectionMs, _)? = stuckAcrossSuspend.events.first {
   check(false, "reports a hang that outlasts the grace window")
 }
 
+// Steady starvation: every poll oversleeps by more than the tolerance. The
+// grace window is granted once, not re-armed forever.
+var starved = HangSim()
+starved.run(200)
+starved.blockedUntilMs = starved.nowMs + 60_000
+for _ in 0..<10 { starved.poll(sleptMs: 700) }
+check(
+  starved.events.contains { if case .detected = $0 { return true } else { return false } },
+  "detects a hang under steady starvation")
+
 var stuck = HangSim()
 stuck.blockedUntilMs = stuck.nowMs + 60_000
 stuck.run(30_000)

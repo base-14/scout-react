@@ -346,6 +346,18 @@ describe('ANR reports replayed on the next launch', () => {
     expect(attrs[ATTR.SESSION_ID]).toBe(s.sessionId);
   });
 
+  it('passes a possible duplicate through with the same report id', async () => {
+    const s = await makeScout();
+    const mod = fakeModule([saved({ 'anr.possibly_duplicate': 'true' })]);
+    dispose = await installNativeAnrDetector(s, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    const attrs = one(anrSpans()).attributes;
+    expect(attrs['anr.possibly_duplicate']).toBe('true');
+    expect(attrs[ATTR.ANR_REPORT_ID]).toBe('r-old');
+  });
+
   it('skips a report without an id', async () => {
     const s = await makeScout();
     const mod = fakeModule([saved({ 'anr.report_id': '' })]);

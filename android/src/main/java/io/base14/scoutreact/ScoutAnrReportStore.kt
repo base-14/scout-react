@@ -49,12 +49,16 @@ internal class ScoutAnrReportStore(
     write(id, report)
   }
 
-  /** The report's span went out (or was dropped on purpose): forget it. */
+  /**
+   * The report's span went out (or was dropped on purpose): forget it. A
+   * main-thread hang that never recovered stays in the ledger, since the OS
+   * may have killed the app for it.
+   */
   @Synchronized
   fun acknowledge(id: String) {
     if (!SAFE_ID.matches(id)) return
     val report = read(file(id))
-    if (report != null) {
+    if (report != null && couldBeKilledFor(report)) {
       remember(report.optInt(PID, -1), report.optLong(HANG_START_MS, 0L))
     }
     discard(id)
@@ -63,9 +67,9 @@ internal class ScoutAnrReportStore(
   /**
    * JS handed the report's span to the exporter ([sent]), or the export
    * failed (not [sent]). A report left marked sent by a process that died
-   * before the export was confirmed is not replayed: it most likely went out
-   * (a hang the app is killed in usually blocks only the confirmation), and
-   * sending it again would count it twice.
+   * before the export was confirmed (during a main-thread hang the
+   * confirmation waits for main) is still replayed, flagged
+   * `anr.possibly_duplicate`: the same `anr.report_id` twice beats a lost ANR.
    */
   @Synchronized
   fun setSent(id: String, sent: Boolean) {
@@ -126,11 +130,6 @@ internal class ScoutAnrReportStore(
       }
       if (report.optInt(PID, -1) == currentPid) continue
       if (report.optInt(CLAIMED_BY, -1) == currentPid) continue
-      if (report.optBoolean(SENT, false)) {
-        remember(report.optInt(PID, -1), report.optLong(HANG_START_MS, 0L))
-        f.delete()
-        continue
-      }
       val attempts = report.optInt(ATTEMPTS, 0) + 1
       val writtenAt = report.optLong(WRITTEN_AT, 0L)
       if (attempts > MAX_ATTEMPTS || (writtenAt > 0 && now - writtenAt > MAX_AGE_MS)) {
@@ -139,6 +138,7 @@ internal class ScoutAnrReportStore(
       }
       report.put(ATTEMPTS, attempts)
       report.put(CLAIMED_BY, currentPid)
+      if (report.optBoolean(SENT, false)) report.put(POSSIBLY_DUPLICATE, "true")
       report.remove(SENT)
       write(f.name.removeSuffix(".json"), report)
       out += report
@@ -148,24 +148,35 @@ internal class ScoutAnrReportStore(
 
   /**
    * Whether an ANR report covers the OS's exit record of [pid] killed for an
-   * ANR at [deathMs]: one saved by that process whose hang started at most
-   * [EXIT_MATCH_WINDOW_MS] before it, still waiting here or already
-   * delivered. A waiting one takes the record's [tombstone] (the OS's dump of
-   * every thread) and is marked unrecovered, so the one span sent has both.
+   * ANR at [deathMs]: a main-thread hang of that process that never recovered
+   * (`process_exit` or `ongoing`), started at most [EXIT_MATCH_WINDOW_MS]
+   * before the death (and, if its end is known, ended at most
+   * [EXIT_END_SLACK_MS] before it), still waiting here or already delivered.
+   * Of several, the latest to start at or before the death. A waiting one
+   * takes the record's [tombstone] (the OS's dump of every thread) and is
+   * marked unrecovered, so the one span sent has both; it is replayed even
+   * if an earlier export of it may have gone out.
    */
   @Synchronized
   fun coverExitAnr(pid: Int, deathMs: Long, tombstone: String?): Boolean {
-    fun matches(reportPid: Int, hangStart: Long) =
+    fun matches(reportPid: Int, hangStart: Long, hangEnd: Long) =
       reportPid == pid && hangStart > 0 && hangStart <= deathMs &&
-        deathMs - hangStart <= EXIT_MATCH_WINDOW_MS
+        deathMs - hangStart <= EXIT_MATCH_WINDOW_MS &&
+        (hangEnd <= 0 || deathMs <= hangEnd + EXIT_END_SLACK_MS)
     val files = try {
       dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
     } catch (_: Throwable) {
       null
     } ?: emptyArray()
+    var best: Pair<File, JSONObject>? = null
     for (f in files) {
       val report = read(f) ?: continue
-      if (!matches(report.optInt(PID, -1), report.optLong(HANG_START_MS, 0L))) continue
+      if (!couldBeKilledFor(report)) continue
+      val start = report.optLong(HANG_START_MS, 0L)
+      if (!matches(report.optInt(PID, -1), start, report.optLong(HANG_END_MS, 0L))) continue
+      if (best == null || start > best.second.optLong(HANG_START_MS, 0L)) best = f to report
+    }
+    best?.let { (f, report) ->
       if (!tombstone.isNullOrEmpty()) report.put(TOMBSTONE, tombstone)
       report.put(ScoutAnrReporter.RECOVERED, "false")
       report.put(KILLED_BY_OS, "true")
@@ -175,10 +186,16 @@ internal class ScoutAnrReportStore(
     val ledger = readLedger()
     for (i in 0 until ledger.length()) {
       val e = ledger.optJSONObject(i) ?: continue
-      if (matches(e.optInt("pid", -1), e.optLong("hang_start_ms", 0L))) return true
+      if (matches(e.optInt("pid", -1), e.optLong("hang_start_ms", 0L), 0L)) return true
     }
     return false
   }
+
+  /** A main-thread hang that never recovered: one the OS may kill the app for. */
+  private fun couldBeKilledFor(report: JSONObject): Boolean =
+    report.optString(ScoutAnrReporter.SOURCE_THREAD, ScoutAnrMonitor.SOURCE_MAIN) ==
+      ScoutAnrMonitor.SOURCE_MAIN &&
+      report.optString(ScoutAnrReporter.DURATION_SOURCE) != ScoutAnrMonitor.DURATION_HANG_END
 
   private fun remember(pid: Int, hangStart: Long) {
     if (pid < 0 || hangStart <= 0) return
@@ -225,6 +242,8 @@ internal class ScoutAnrReportStore(
     const val HANG_START_MS = "anr.hang_start_ms"
     const val TOMBSTONE = "crash.tombstone"
     const val KILLED_BY_OS = "anr.killed_by_os"
+    const val POSSIBLY_DUPLICATE = "anr.possibly_duplicate"
+    const val HANG_END_MS = "anr.hang_end_ms"
     const val ATTEMPTS = "scout.delivery_attempts"
     const val CLAIMED_BY = "scout.claimed_by_pid"
     const val SENT = "scout.sent"
@@ -235,6 +254,8 @@ internal class ScoutAnrReportStore(
     const val MAX_LEDGER = 20
     /** How long after a hang starts the OS may still kill the app for it. */
     const val EXIT_MATCH_WINDOW_MS = 30L * 60 * 1000
+    /** How long after a known hang end the OS's kill may still be for it. */
+    const val EXIT_END_SLACK_MS = 10_000L
     private const val TMP_SUFFIX = ".json.tmp"
     private const val LEDGER = "delivered.ledger"
 
