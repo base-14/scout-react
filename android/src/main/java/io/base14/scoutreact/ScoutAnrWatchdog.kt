@@ -83,11 +83,11 @@ class ScoutAnrWatchdog internal constructor(
 
   /**
    * Stops judging the JS thread while the app is in the background, where
-   * React Native pauses JS timers and so the heartbeat. On resume the JS
-   * thread starts afresh: the time away is not silence.
+   * React Native pauses JS timers and so the heartbeat. What happens on
+   * resume is [ScoutAnrMonitor]'s call: the time away is not silence, but a
+   * JS hang open since before the pause is still the same hang.
    */
   fun setJsPaused(paused: Boolean) {
-    if (!paused) lastJsHeartbeatMs = SystemClock.uptimeMillis()
     jsPaused = paused
     Log.i(TAG, "js tracking ${if (paused) "paused" else "resumed"}")
   }

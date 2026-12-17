@@ -26,6 +26,27 @@ import java.util.UUID
 class ScoutCrashModule : Module() {
   private var anrWatchdog: ScoutAnrWatchdog? = null
 
+  /** The host's last pause/resume this module saw; null before the first. */
+  @Volatile private var hostResumedSeen: Boolean? = null
+
+  /**
+   * Whether the React host is resumed (in the foreground), so a watchdog
+   * started in the background begins with JS tracking paused. The pause and
+   * resume this module has seen win; before the first, the React context's
+   * lifecycle state, read reflectively since the module doesn't depend on
+   * react-android. Unknown counts as resumed, as before.
+   */
+  private fun hostResumed(): Boolean {
+    hostResumedSeen?.let { return it }
+    return try {
+      val rc = appContext.reactContext ?: return true
+      val state = rc.javaClass.getMethod("getLifecycleState").invoke(rc) ?: return true
+      state.toString() == "RESUMED"
+    } catch (_: Throwable) {
+      true
+    }
+  }
+
   private fun anrStore(): ScoutAnrReportStore? =
     appContext.reactContext?.let { ScoutAnrStores.get(it) }
 
@@ -46,10 +67,12 @@ class ScoutCrashModule : Module() {
     // React Native stops JS timers in the background, the JS heartbeat
     // included: the JS thread isn't judged until the app is back.
     OnActivityEntersBackground {
+      hostResumedSeen = false
       anrWatchdog?.setJsPaused(true)
     }
 
     OnActivityEntersForeground {
+      hostResumedSeen = true
       anrWatchdog?.setJsPaused(false)
     }
 
@@ -81,14 +104,7 @@ class ScoutCrashModule : Module() {
       val wd = ScoutAnrWatchdog(thresholdMs.toLong(), reporter::onEvent)
       // Started while the app is in the background (a headless task, a
       // restart after a kill): JS timers are paused from the outset.
-      val foreground = try {
-        val info = ActivityManager.RunningAppProcessInfo()
-        ActivityManager.getMyMemoryState(info)
-        info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-      } catch (_: Throwable) {
-        true
-      }
-      wd.setJsPaused(!foreground)
+      wd.setJsPaused(!hostResumed())
       anrWatchdog = wd
       wd.start()
     }
@@ -112,7 +128,8 @@ class ScoutCrashModule : Module() {
 
     // ANR detection is off: reports saved earlier will never be sent.
     AsyncFunction("clearAnrReports") { ->
-      anrStore()?.clear()
+      val ctx = appContext.reactContext
+      if (ctx != null) anrStore()?.clear(File(ctx.filesDir, "scout-crash/pending"))
     }
 
     AsyncFunction("stopAnrDetection") { ->
@@ -549,7 +566,7 @@ private object ScoutExitInfoCollector {
         // An ANR kill a saved watchdog report already covers is sent once,
         // as that report, which takes the OS's thread dump along.
         if (crashType == "anr" && anrStore != null &&
-          anrStore.coverExitAnr(info.pid, info.timestamp, readTrace(info))
+          anrStore.coverExitAnr(info.pid, info.timestamp, readTrace(info), info.description)
         ) {
           continue
         }

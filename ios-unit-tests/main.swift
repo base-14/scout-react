@@ -210,10 +210,22 @@ stuckAcrossSuspend.poll()
 check(stuckAcrossSuspend.events.isEmpty, "waits a grace window after a suspension before opening a hang")
 stuckAcrossSuspend.run(600)
 if case .detected(let detectionMs, _)? = stuckAcrossSuspend.events.first {
-  check(detectionMs >= 20_000, "judges a thread still stuck after the grace window on its full silence")
+  check(
+    detectionMs >= 250 && detectionMs < 1_000,
+    "reports a thread still stuck after the grace window, leaving the suspension out")
 } else {
   check(false, "reports a hang that outlasts the grace window")
 }
+
+// Main busy 100 ms, the app suspended 20 s, main busy 100 ms more: 200 ms of
+// real silence, under the 250 ms threshold.
+var shortStall = HangSim()
+shortStall.run(200)
+shortStall.blockedUntilMs = shortStall.nowMs + 100 + 20_000 + 100
+shortStall.run(100)
+shortStall.poll(sleptMs: 20_000)
+shortStall.run(300)
+check(shortStall.events.isEmpty, "a suspension inside a short stall is not a hang")
 
 // Steady starvation: every poll oversleeps by more than the tolerance. The
 // grace window is granted once, not re-armed forever.

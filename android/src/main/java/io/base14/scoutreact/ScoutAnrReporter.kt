@@ -37,6 +37,8 @@ internal class ScoutAnrReporter(
   )
 
   private val open = HashMap<String, Open>()
+  /** Reports sent as `ongoing`, by source, until their hang ends. */
+  private val reportedOngoing = HashMap<String, String>()
 
   @Synchronized
   fun onEvent(event: ScoutAnrMonitor.Event) {
@@ -46,6 +48,9 @@ internal class ScoutAnrReporter(
         store?.update(it.id, mapOf(DURATION_MS to event.durationMs))
       }
       is ScoutAnrMonitor.Ended -> ended(event)
+      is ScoutAnrMonitor.RecoveredAfterReport -> reportedOngoing.remove(event.source)?.let { id ->
+        store?.recordHangEnd(id, toWall(event.endMs))
+      }
     }
   }
 
@@ -102,6 +107,14 @@ internal class ScoutAnrReporter(
     // Only a hang that ended has an end; an ongoing one was still going.
     if (recovered == "true") fields[HANG_END_MS] = endWall
     store?.update(o.id, fields)
+    if (e.durationSource == ScoutAnrMonitor.DURATION_ONGOING) {
+      reportedOngoing[e.source] = o.id
+      // Sent while the thread is still hung. For a main-thread hang the
+      // export's confirmation can't reach JS until main is free, and the app
+      // is often killed first: marked as handed over now, so a replay after a
+      // kill says it may be a duplicate even if JS never got to mark it.
+      store?.setSent(o.id, true)
+    }
     val payload = HashMap<String, Any>()
     payload["durationMs"] = e.durationMs
     payload["thresholdMs"] = thresholdMs
