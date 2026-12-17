@@ -22,12 +22,15 @@ sourceSets {
         "io/base14/scoutreact/ScoutHangDetector.kt",
         "io/base14/scoutreact/ScoutCrashRelease.kt",
         "io/base14/scoutreact/ScoutCrashContext.kt",
+        "io/base14/scoutreact/ScoutThreadDump.kt",
       )
     }
   }
 }
 
 dependencies {
+  // org.json ships in android.jar; this is the same API for the JVM build.
+  implementation("org.json:json:20240303")
   testImplementation(kotlin("test"))
   testImplementation("junit:junit:4.13.2")
 }

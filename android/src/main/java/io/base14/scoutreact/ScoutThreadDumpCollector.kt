@@ -1,66 +1,46 @@
 package io.base14.scoutreact
 
 import android.os.Looper
-import org.json.JSONArray
-import org.json.JSONObject
 
 object ScoutThreadDumpCollector {
 
-  private const val MAX_BYTES = 32_000
-  private const val MAX_FRAMES_PER_THREAD = 64
-
-  fun capture(): Map<String, Any> {
-    val out = HashMap<String, Any>()
-    try {
+  /**
+   * Reads ONE thread's stack: the JS thread for a JS-thread hang (when it can
+   * be found), otherwise the main thread. Never Thread.getAllStackTraces():
+   * reading another thread's stack makes ART suspend it, and reading all of
+   * them suspends every thread. If one (e.g. ART's own "Profile Saver") does
+   * not suspend within ART's timeout, ART aborts the whole process ("Thread
+   * suspension timed out", SIGABRT) from this watchdog. Only the one thread
+   * read here is suspended. When the OS kills the app for an ANR, the full
+   * all-threads dump arrives on the next launch in the ApplicationExitInfo
+   * record's tombstone (Android 11+, ScoutExitInfoCollector).
+   */
+  fun capture(source: String): Map<String, Any> {
+    if (source == "js") {
+      try {
+        val js = ScoutThreadDump.findJsThread(liveThreads())
+        if (js != null) return ScoutThreadDump.buildJs(js, js.stackTrace)
+      } catch (_: Throwable) {
+      }
+    }
+    return try {
       val mainThread = Looper.getMainLooper().thread
-      out["main_thread_stack"] = formatStack(mainThread.stackTrace)
+      ScoutThreadDump.build(mainThread, mainThread.stackTrace)
     } catch (_: Throwable) {
+      emptyMap()
     }
-    try {
-      val all = Thread.getAllStackTraces()
-      out["thread_count"] = all.size
-      out["threads_json"] = threadsJson(all)
-    } catch (_: Throwable) {
-    }
-    return out
   }
 
-  private fun formatStack(frames: Array<StackTraceElement>): String {
-    val sb = StringBuilder()
-    var count = 0
-    for (frame in frames) {
-      if (count >= MAX_FRAMES_PER_THREAD) {
-        sb.append("...")
-        break
-      }
-      sb.append(frame.toString()).append('\n')
-      count++
+  /** Lists threads via the root ThreadGroup, which suspends nothing. */
+  private fun liveThreads(): List<Thread> {
+    var group = Thread.currentThread().threadGroup ?: return emptyList()
+    while (true) group = group.parent ?: break
+    var buf = arrayOfNulls<Thread>(group.activeCount() + 16)
+    var n = group.enumerate(buf, true)
+    while (n == buf.size) {
+      buf = arrayOfNulls(buf.size * 2)
+      n = group.enumerate(buf, true)
     }
-    return sb.toString()
-  }
-
-  private fun threadsJson(all: Map<Thread, Array<StackTraceElement>>): String {
-    val arr = JSONArray()
-    var totalBytes = 0
-    for ((thread, frames) in all) {
-      val obj = JSONObject()
-      obj.put("name", thread.name)
-      obj.put("state", thread.state.name)
-      obj.put("priority", thread.priority)
-      obj.put("daemon", thread.isDaemon)
-      val frameArr = JSONArray()
-      var count = 0
-      for (frame in frames) {
-        if (count >= MAX_FRAMES_PER_THREAD) break
-        frameArr.put(frame.toString())
-        count++
-      }
-      obj.put("frames", frameArr)
-      val rendered = obj.toString()
-      if (totalBytes + rendered.length > MAX_BYTES) break
-      arr.put(obj)
-      totalBytes += rendered.length
-    }
-    return arr.toString()
+    return buf.take(n).filterNotNull()
   }
 }

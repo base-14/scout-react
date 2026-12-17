@@ -51,14 +51,13 @@ class ScoutCrashModule : Module() {
       anrWatchdog?.stop()
       val wd = ScoutAnrWatchdog(thresholdMs.toLong()) { duration, source ->
         android.util.Log.w("ScoutAnrWatchdog", "callback firing — source=$source duration=${duration}ms")
-        val dump = ScoutThreadDumpCollector.capture()
+        val dump = ScoutThreadDumpCollector.capture(source)
         val payload = HashMap<String, Any>()
         payload["durationMs"] = duration
         payload["thresholdMs"] = thresholdMs.toLong()
         payload["source"] = source
         dump["main_thread_stack"]?.let { payload["mainThreadStack"] = it }
         dump["threads_json"]?.let { payload["threadsJson"] = it }
-        dump["thread_count"]?.let { payload["threadCount"] = it }
         try {
           this@ScoutCrashModule.sendEvent("ScoutAnr", payload)
           android.util.Log.i("ScoutAnrWatchdog", "sendEvent OK source=$source")
