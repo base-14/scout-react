@@ -109,9 +109,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on waking it saw heartbeats many seconds old from threads that were idle.
   After the watchdog oversleeps by more than 500 ms, detection now waits one
   recovery window: a thread that answers in it was not hung, and one that
-  does not is judged on its silence less that freeze. The window and the
-  discount are granted once per heartbeat, so a device starved for good
-  still reports a real hang. On Android and for iOS UI hangs.
+  does not is judged on its silence. The oversleep is subtracted from that
+  silence only when the silence started before the sleep began (the thread
+  last answered, or the app returned from the background, before it); a
+  silence that started during or after the sleep doesn't contain the freeze
+  and is judged whole. The window and the subtraction are granted at most
+  once per heartbeat, so a device starved for good still reports a real
+  hang. On Android and for iOS UI hangs.
 
 - **Android: the ANR watchdog no longer crashes the app it is watching.** When
   it detected a hang it read every thread's stack (`Thread.getAllStackTraces()`),
