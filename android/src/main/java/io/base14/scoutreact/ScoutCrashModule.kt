@@ -25,6 +25,13 @@ import java.util.UUID
 
 class ScoutCrashModule : Module() {
   private var anrWatchdog: ScoutAnrWatchdog? = null
+  private var anrStoreInstance: ScoutAnrReportStore? = null
+
+  private fun anrStore(): ScoutAnrReportStore? {
+    anrStoreInstance?.let { return it }
+    val ctx = appContext.reactContext ?: return null
+    return ScoutAnrReportStore(File(ctx.filesDir, "scout-crash/anr")).also { anrStoreInstance = it }
+  }
 
   override fun definition() = ModuleDefinition {
     Name("ScoutCrash")
@@ -49,24 +56,37 @@ class ScoutCrashModule : Module() {
       android.util.Log.i("ScoutAnrWatchdog", "startAnrDetection JS->native thresholdMs=$thresholdMs")
       if (thresholdMs <= 0) return@AsyncFunction
       anrWatchdog?.stop()
-      val wd = ScoutAnrWatchdog(thresholdMs.toLong()) { duration, source ->
-        android.util.Log.w("ScoutAnrWatchdog", "callback firing — source=$source duration=${duration}ms")
-        val dump = ScoutThreadDumpCollector.capture(source)
-        val payload = HashMap<String, Any>()
-        payload["durationMs"] = duration
-        payload["thresholdMs"] = thresholdMs.toLong()
-        payload["source"] = source
-        dump["main_thread_stack"]?.let { payload["mainThreadStack"] = it }
-        dump["threads_json"]?.let { payload["threadsJson"] = it }
+      val reporter = ScoutAnrReporter(
+        store = anrStore(),
+        thresholdMs = thresholdMs.toLong(),
+        release = appContext.reactContext?.let { ScoutAppRelease.current(it) },
+        pid = Process.myPid(),
+        uptimeMs = SystemClock::uptimeMillis,
+        wallMs = System::currentTimeMillis,
+        captureStack = ScoutThreadDumpCollector::capture,
+      ) { payload ->
         try {
           this@ScoutCrashModule.sendEvent("ScoutAnr", payload)
-          android.util.Log.i("ScoutAnrWatchdog", "sendEvent OK source=$source")
+          android.util.Log.i("ScoutAnrWatchdog", "sendEvent OK source=${payload["source"]}")
         } catch (t: Throwable) {
           android.util.Log.e("ScoutAnrWatchdog", "sendEvent FAILED: $t")
         }
       }
+      val wd = ScoutAnrWatchdog(thresholdMs.toLong(), reporter::onEvent)
       anrWatchdog = wd
       wd.start()
+    }
+
+    // ANR reports a previous process saved and never confirmed sent: replayed
+    // by JS, then acknowledged one by one.
+    AsyncFunction("getPendingAnrReports") { ->
+      val store = anrStore() ?: return@AsyncFunction emptyList<Map<String, Any?>>()
+      store.takePending(Process.myPid()).map { ScoutAnrReporter.toMap(it) }
+    }
+
+    // JS has the report's span out (or in the offline buffer): forget it.
+    AsyncFunction("ackAnrReport") { reportId: String ->
+      anrStore()?.delete(reportId)
     }
 
     AsyncFunction("stopAnrDetection") { ->
@@ -188,6 +208,7 @@ class ScoutCrashModule : Module() {
     }
 
     AsyncFunction("setBreadcrumbs") { json: String ->
+      ScoutCrashContext.current.breadcrumbs = json
       ScoutNdkSignalHandler.setBreadcrumbsIfLoaded(json)
     }
 

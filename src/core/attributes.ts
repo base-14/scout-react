@@ -188,9 +188,28 @@ export const ATTR = {
   ANR_MAIN_THREAD_STACK: 'anr.main_thread_stack',
   ANR_THREADS_JSON: 'anr.threads_json',
   ANR_THREAD_COUNT: 'anr.thread_count',
+  /** What detected the hang: `watchdog` (in-process) or `metric_kit` (iOS), as
+   *  the other Scout SDKs send it. Android ANRs also carry `anr.source_thread`. */
+  ANR_SOURCE: 'anr.source',
+  /** Milliseconds the thread had been unresponsive when the hang was detected
+   *  (what `anr.duration_ms` meant before it became the hang's length). */
+  ANR_DETECTION_MS: 'anr.detection_ms',
+  /** How `anr.duration_ms` was measured: `hang_end` (the thread answered
+   *  again), `ongoing` (still hung when reported) or `process_exit` (the
+   *  process ended mid-hang; the length last seen). */
+  ANR_DURATION_SOURCE: 'anr.duration_source',
+  /** Id of the saved native report the span came from. */
+  ANR_REPORT_ID: 'anr.report_id',
+  /** `next_launch` when a later launch sent the report; absent when live. */
+  ANR_DELIVERY: 'anr.delivery',
   UI_HANG_DURATION: 'ui_hang.duration',
   UI_HANG_THRESHOLD: 'ui_hang.threshold',
   UI_HANG_MAIN_THREAD_STACK: 'ui_hang.main_thread_stack',
+  /** Seconds the main thread had been unresponsive when the hang was detected
+   *  (what `ui_hang.duration` meant before it became the hang's length). */
+  UI_HANG_DETECTION_DURATION: 'ui_hang.detection_duration',
+  /** As `anr.duration_source`, for `ui_hang.duration`. */
+  UI_HANG_DURATION_SOURCE: 'ui_hang.duration_source',
   FROZEN_FRAME_DURATION: 'frozen_frame.duration',
   /** `true` when the duration was clamped to `frozenFrameMaxMs`. */
   FROZEN_FRAME_CAPPED: 'frozen_frame.capped',

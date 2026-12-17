@@ -302,7 +302,8 @@ export async function installNativeCrashReader(
     await ScoutCrash.clearPendingCrashes();
   } catch {}
 }
-function lastScreenOf(
+/** The screen of the last navigation breadcrumb in a trail. */
+export function lastScreenOf(
   crumbs: Array<{ type?: string; message?: string }> | undefined,
 ): string | null {
   if (!Array.isArray(crumbs)) return null;

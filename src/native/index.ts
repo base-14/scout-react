@@ -387,7 +387,12 @@ export const Scout = {
     if (resolved.enableNetworkTracking)
       _disposers.push(installNativeNetworkTracker(core));
     if (resolved.enableAnrDetection)
-      _disposers.push(await installNativeAnrDetector(core, resolved.anrThresholdMs));
+      _disposers.push(
+        await installNativeAnrDetector(core, resolved.anrThresholdMs, {
+          flushTraces: () => traceProvider.forceFlush(),
+          ackOnExportFailure: resolved.offlineBuffer.enabled,
+        }),
+      );
     const vitalsIntervalMs = resolved.vitalsCollectionIntervalSeconds * 1000;
     if (resolved.enableMemoryMetrics)
       _disposers.push(installNativeMemoryTracker(core, vitalsIntervalMs));
