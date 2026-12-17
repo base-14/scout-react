@@ -8,7 +8,8 @@ import Foundation
 /// background, a debugger pause), and the thread it watches had no chance to
 /// answer either. Detection then waits `stallGraceMs`: a thread that answers
 /// in it was never hung, and one that does not is judged on its full
-/// silence, suspension included.
+/// silence, suspension included. The window is granted once per heartbeat,
+/// so steady starvation cannot hold detection off.
 ///
 /// A hang is reported once: when the thread answers again, with its real
 /// length (`hang_end`), or once it has lasted `reportAfterMs` past detection,
@@ -32,6 +33,7 @@ struct HangSampler {
 
   private(set) var inHang = false
   private var graceUntilNs: UInt64 = 0
+  private var graceHeartbeatNs: UInt64?
   private var hangStartNs: UInt64 = 0
   private var detectionMs = 0
   private var durationMs = 0
@@ -45,7 +47,10 @@ struct HangSampler {
   /// `nowNs` and `heartbeatNs` share one monotonic clock; `sleptMs` is how
   /// long the watchdog's sleep actually took.
   mutating func onPoll(nowNs: UInt64, sleptMs: Int, heartbeatNs: UInt64) -> Event? {
-    if sleptMs - pollMs > Self.stallToleranceMs {
+    // Once per heartbeat: under steady starvation every poll oversleeps, and
+    // re-arming each time would hold detection off forever.
+    if sleptMs - pollMs > Self.stallToleranceMs && graceHeartbeatNs != heartbeatNs {
+      graceHeartbeatNs = heartbeatNs
       graceUntilNs = nowNs + UInt64(Self.stallGraceMs) * 1_000_000
     }
     // A heartbeat newer than `nowNs` (written between the two reads) is no lag.

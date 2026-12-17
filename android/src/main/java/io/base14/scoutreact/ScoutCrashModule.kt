@@ -79,6 +79,16 @@ class ScoutCrashModule : Module() {
         }
       }
       val wd = ScoutAnrWatchdog(thresholdMs.toLong(), reporter::onEvent)
+      // Started while the app is in the background (a headless task, a
+      // restart after a kill): JS timers are paused from the outset.
+      val foreground = try {
+        val info = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(info)
+        info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+      } catch (_: Throwable) {
+        true
+      }
+      wd.setJsPaused(!foreground)
       anrWatchdog = wd
       wd.start()
     }

@@ -16,6 +16,14 @@ class AnrReportTest {
   private var wall = 1_000_000L
   private var uptime = 50_000L
 
+  /** A saved main-thread hang that never recovered, as the reporter writes it. */
+  private fun unrecovered(pid: Int, hangStart: Long, id: String? = null) = JSONObject()
+    .put("crash.pid", pid)
+    .put("anr.hang_start_ms", hangStart)
+    .put("anr.source_thread", "main")
+    .put("anr.duration_source", "process_exit")
+    .apply { if (id != null) put("anr.report_id", id) }
+
   private fun store(dir: File = tmp.root) = ScoutAnrReportStore(dir) { wall }
 
   private fun reporter(
@@ -92,14 +100,17 @@ class AnrReportTest {
   }
 
   @Test
-  fun `a hang reported while still going is not replayed after a kill`() {
+  fun `a hang reported while still going is saved without an end`() {
     val st = store()
     val sent = mutableListOf<Map<String, Any>>()
     val r = reporter(st, sent)
     r.onEvent(ScoutAnrMonitor.Detected("main", 5000, uptime - 5000))
     r.onEvent(ScoutAnrMonitor.Ended("main", 15_000, ScoutAnrMonitor.DURATION_ONGOING, uptime))
     assertEquals(1, sent.size)
-    assertTrue(st.takePending(999).isEmpty())
+    // Not marked sent natively: JS does that once it has the span.
+    val saved = st.takePending(999).single()
+    assertFalse(saved.has("anr.possibly_duplicate"))
+    assertFalse("an ongoing hang has no known end", saved.has("anr.hang_end_ms"))
   }
 
   @Test
@@ -139,7 +150,7 @@ class AnrReportTest {
   @Test
   fun `the OS record of an ANR kill a waiting report covers is folded into it`() {
     val st = store()
-    st.write("a", JSONObject().put("crash.pid", 7).put("anr.hang_start_ms", 1_000L))
+    st.write("a", unrecovered(7, 1_000L, "a"))
     assertTrue(st.coverExitAnr(pid = 7, deathMs = 9_000L, tombstone = "----- pid 7 -----"))
     val r = st.takePending(8).single()
     assertEquals("----- pid 7 -----", r.getString("crash.tombstone"))
@@ -150,7 +161,7 @@ class AnrReportTest {
   @Test
   fun `the OS record of an ANR kill already delivered is covered`() {
     val st = store()
-    st.write("a", JSONObject().put("crash.pid", 7).put("anr.hang_start_ms", 1_000L))
+    st.write("a", unrecovered(7, 1_000L, "a"))
     st.acknowledge("a")
     assertTrue(st.coverExitAnr(7, 20_000L, "dump"))
     assertTrue(st.takePending(8).isEmpty())
@@ -159,7 +170,7 @@ class AnrReportTest {
   @Test
   fun `an ANR kill of another process or long after the hang is not covered`() {
     val st = store()
-    st.write("a", JSONObject().put("crash.pid", 7).put("anr.hang_start_ms", 1_000L))
+    st.write("a", unrecovered(7, 1_000L, "a"))
     assertFalse(st.coverExitAnr(8, 9_000L, null))
     assertFalse(st.coverExitAnr(7, 1_000L + ScoutAnrReportStore.EXIT_MATCH_WINDOW_MS + 1, null))
     assertFalse("a death before the hang", st.coverExitAnr(7, 500L, null))
@@ -168,21 +179,63 @@ class AnrReportTest {
   @Test
   fun `a discarded report leaves no ledger entry`() {
     val st = store()
-    st.write("a", JSONObject().put("crash.pid", 7).put("anr.hang_start_ms", 1_000L))
+    st.write("a", unrecovered(7, 1_000L, "a"))
     st.discard("a")
     assertFalse(st.coverExitAnr(7, 2_000L, null))
   }
 
   @Test
-  fun `a report sent but never confirmed is not replayed, and covers the OS record`() {
-    // The app was killed mid-hang right after JS handed the span to the
-    // exporter: sending it again would count it twice.
+  fun `a report sent but never confirmed is replayed as a possible duplicate`() {
+    // The app was killed mid-hang after JS handed the span to the exporter:
+    // whether it went out is unknown, and losing it is worse than a repeat.
     val st = store()
-    st.write("a", JSONObject().put("crash.pid", 7).put("anr.hang_start_ms", 1_000L))
+    st.write("a", unrecovered(7, 1_000L, "a"))
     st.setSent("a", true)
-    assertTrue(st.takePending(8).isEmpty())
-    assertFalse(File(tmp.root, "a.json").exists())
-    assertTrue(st.coverExitAnr(7, 5_000L, "dump"))
+    val r = st.takePending(8).single()
+    assertEquals("true", r.getString("anr.possibly_duplicate"))
+    assertEquals("a", r.getString("anr.report_id"))
+  }
+
+  @Test
+  fun `a sent report and the OS record of its kill arrive as one span`() {
+    val st = store()
+    st.write("a", unrecovered(7, 1_000L, "a"))
+    st.setSent("a", true)
+    assertTrue(st.coverExitAnr(7, 9_000L, "dump"))
+    val r = st.takePending(8).single()
+    assertEquals("dump", r.getString("crash.tombstone"))
+    assertEquals("true", r.getString("anr.possibly_duplicate"))
+  }
+
+  @Test
+  fun `a recovered hang or a JS hang delivered earlier does not cover a later kill`() {
+    val st = store()
+    st.write("r", unrecovered(7, 1_000L, "r").put("anr.duration_source", "hang_end").put("anr.hang_end_ms", 9_000L))
+    st.write("j", unrecovered(7, 2_000L, "j").put("anr.source_thread", "js"))
+    st.acknowledge("r")
+    st.acknowledge("j")
+    assertFalse(st.coverExitAnr(7, 60_000L, "dump"))
+  }
+
+  @Test
+  fun `a waiting recovered hang does not cover a later kill`() {
+    val st = store()
+    st.write("r", unrecovered(7, 1_000L, "r").put("anr.duration_source", "hang_end").put("anr.hang_end_ms", 9_000L))
+    assertFalse(st.coverExitAnr(7, 60_000L, null))
+    assertFalse(st.takePending(8).single().has("anr.killed_by_os"))
+  }
+
+  @Test
+  fun `of several hangs the kill covers the latest that started before it`() {
+    val st = store()
+    st.write("early", unrecovered(7, 1_000L, "early"))
+    st.write("late", unrecovered(7, 5_000L, "late"))
+    st.write("after", unrecovered(7, 20_000L, "after"))
+    assertTrue(st.coverExitAnr(7, 10_000L, "dump"))
+    val byId = st.takePending(8).associateBy { it.getString("anr.report_id") }
+    assertEquals("true", byId.getValue("late").optString("anr.killed_by_os"))
+    assertFalse(byId.getValue("early").has("anr.killed_by_os"))
+    assertFalse(byId.getValue("after").has("anr.killed_by_os"))
   }
 
   @Test
@@ -220,18 +273,6 @@ class AnrReportTest {
     st.write("a", JSONObject().put("crash.pid", 7))
     st.clear()
     assertTrue(st.takePending(8).isEmpty())
-  }
-
-  @Test
-  fun `a dropped JS hang deletes its report`() {
-    val st = store()
-    val sent = mutableListOf<Map<String, Any>>()
-    val r = reporter(st, sent)
-    r.onEvent(ScoutAnrMonitor.Detected("js", 5000, uptime - 5000))
-    r.onEvent(ScoutAnrMonitor.Discarded("js"))
-    assertTrue(st.takePending(999).isEmpty())
-    r.onEvent(ScoutAnrMonitor.Ended("js", 9000, "hang_end", uptime))
-    assertTrue(sent.isEmpty())
   }
 
   @Test
