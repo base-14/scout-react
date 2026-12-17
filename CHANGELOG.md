@@ -7,7 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Android: an ANR the app dies in is no longer lost.** The watchdog saves
+  each ANR to disk when it detects it, with the session, user, release and
+  breadcrumbs current then, and deletes it once its span is exported. A hang
+  that ends with the process dying (the user closing the "isn't responding"
+  dialog, the OS killing a JS-thread hang) or whose export failed is sent on
+  the next launch, under the session and user it happened in, with
+  `anr.delivery` = `next_launch`. A report is tried on three launches at most
+  and dropped after seven days. With the offline buffer on, a failed export
+  is left to it instead.
+- ANR spans carry `crash.type` = `anr`, `error.message` (`Application Not
+  Responding`, or `Application Not Responding (JS thread)`) and `anr.source` =
+  `watchdog`, as the native Android and iOS SDKs send them, so they get a
+  crash-group title and show up in `scout rum crashes --kind anr`.
+  `anr.source_thread` is still sent.
+
+### Changed
+
+- **`anr.duration_ms` and `ui_hang.duration` are the hang's length**, measured
+  until the thread answers again, and the span runs from the hang's start to
+  its end. They used to be the time at detection (about the threshold: a 10 s
+  hang read 5 s). The detection time moves to `anr.detection_ms` /
+  `ui_hang.detection_duration`. `anr.duration_source` / `ui_hang.duration_source`
+  says how the length was measured: `hang_end`, `ongoing` (a main-thread hang
+  still going 10 s after detection is sent as it stands) or `process_exit`
+  (sent on the next launch; the length last seen). The span is now sent when
+  the hang ends rather than at detection.
+
 ### Fixed
+
+- **Android: a main-thread hang no longer also reports a JS-thread ANR.** The
+  JS heartbeat is a JS timer, and React Native runs timers off the main
+  thread's frames, so every main hang silenced it too and produced a second
+  `anr` span (`anr.source_thread` = `js`) showing an idle JS thread. Time the
+  main thread was blocked no longer counts against the JS thread.
+- **No false ANRs after the whole app was frozen.** When the process is
+  frozen or starved (the cached-app freezer, a debugger pause, an overloaded
+  device, an iOS app resumed from the background), the watchdog stops too, and
+  on waking it saw heartbeats many seconds old from threads that were idle.
+  Time the watchdog itself did not run (its sleep overshot by more than
+  500 ms) is no longer counted as hang time, on Android and for iOS UI hangs.
 
 - **Android: the ANR watchdog no longer crashes the app it is watching.** When
   it detected a hang it read every thread's stack (`Thread.getAllStackTraces()`),
