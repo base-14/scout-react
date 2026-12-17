@@ -25,13 +25,9 @@ import java.util.UUID
 
 class ScoutCrashModule : Module() {
   private var anrWatchdog: ScoutAnrWatchdog? = null
-  private var anrStoreInstance: ScoutAnrReportStore? = null
 
-  private fun anrStore(): ScoutAnrReportStore? {
-    anrStoreInstance?.let { return it }
-    val ctx = appContext.reactContext ?: return null
-    return ScoutAnrReportStore(File(ctx.filesDir, "scout-crash/anr")).also { anrStoreInstance = it }
-  }
+  private fun anrStore(): ScoutAnrReportStore? =
+    appContext.reactContext?.let { ScoutAnrStores.get(it) }
 
   override fun definition() = ModuleDefinition {
     Name("ScoutCrash")
@@ -44,7 +40,17 @@ class ScoutCrashModule : Module() {
       val dir = java.io.File(ctx.filesDir, "scout-crash/pending").apply { mkdirs() }
       ScoutNdkSignalHandler.installIfNeeded(dir.absolutePath)
       ScoutNativeContextPusher.install(ctx)
-      ScoutExitInfoCollector.drain(ctx, dir)
+      ScoutExitInfoCollector.drain(ctx, dir, ScoutAnrStores.get(ctx))
+    }
+
+    // React Native stops JS timers in the background, the JS heartbeat
+    // included: the JS thread isn't judged until the app is back.
+    OnActivityEntersBackground {
+      anrWatchdog?.setJsPaused(true)
+    }
+
+    OnActivityEntersForeground {
+      anrWatchdog?.setJsPaused(false)
     }
 
     OnDestroy {
@@ -86,7 +92,17 @@ class ScoutCrashModule : Module() {
 
     // JS has the report's span out (or in the offline buffer): forget it.
     AsyncFunction("ackAnrReport") { reportId: String ->
-      anrStore()?.delete(reportId)
+      anrStore()?.acknowledge(reportId)
+    }
+
+    // The report's span went to the exporter (true), or its export failed (false).
+    AsyncFunction("setAnrReportSent") { reportId: String, sent: Boolean ->
+      anrStore()?.setSent(reportId, sent)
+    }
+
+    // ANR detection is off: reports saved earlier will never be sent.
+    AsyncFunction("clearAnrReports") { ->
+      anrStore()?.clear()
     }
 
     AsyncFunction("stopAnrDetection") { ->
@@ -461,13 +477,22 @@ private object ScoutNativeContextPusher {
   }
 }
 
+/** One ANR report store per process, shared by the watchdog, JS and the exit-info drain. */
+private object ScoutAnrStores {
+  @Volatile private var store: ScoutAnrReportStore? = null
+
+  @Synchronized
+  fun get(ctx: Context): ScoutAnrReportStore =
+    store ?: ScoutAnrReportStore(File(ctx.filesDir, "scout-crash/anr")).also { store = it }
+}
+
 private object ScoutExitInfoCollector {
   private const val PREFS = "scout_exit_info"
   private const val KEY_LAST_TIMESTAMP = "last_timestamp"
   private const val KEY_PROCESS_RELEASES = "process_releases"
   @Volatile var maxTombstoneBytes: Int = 131072
 
-  fun drain(ctx: Context, dir: File) {
+  fun drain(ctx: Context, dir: File, anrStore: ScoutAnrReportStore? = null) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
     val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
       ?: return
@@ -511,6 +536,13 @@ private object ScoutExitInfoCollector {
           info.timestamp,
           deaths,
         )
+        // An ANR kill a saved watchdog report already covers is sent once,
+        // as that report, which takes the OS's thread dump along.
+        if (crashType == "anr" && anrStore != null &&
+          anrStore.coverExitAnr(info.pid, info.timestamp, readTrace(info))
+        ) {
+          continue
+        }
         writeReport(dir, info, crashType ?: exitReason!!, isExit = crashType == null, release = release)
       } catch (_: Throwable) {
 
@@ -587,23 +619,27 @@ private object ScoutExitInfoCollector {
       for ((k, v) in ScoutCrashRelease.attributes(release)) put(k, v)
       
       
-      val trace = try {
-        info.traceInputStream?.use { stream ->
-          stream.readBytes().toString(Charsets.UTF_8)
-        } ?: ""
-      } catch (_: Throwable) {
-        ""
-      }
-      if (trace.isNotEmpty()) {
-        val cap = ScoutExitInfoCollector.maxTombstoneBytes
-        put("crash.tombstone", if (cap > 0 && trace.length > cap) trace.substring(0, cap) else trace)
-      }
+      val trace = readTrace(info)
+      if (trace.isNotEmpty()) put("crash.tombstone", trace)
       // ISO-8601 for parity with every other crash path (the numeric form
       // stays available as crash.death_timestamp_ms).
       put("crash.timestamp", ScoutTimeFormat.isoUtc(info.timestamp))
     }
     val out = File(dir, "exit_${info.pid}_${info.timestamp}.json")
     out.writeText(obj.toString())
+  }
+
+  /** The record's trace (the tombstone or ANR thread dump), capped; empty when none. */
+  private fun readTrace(info: ApplicationExitInfo): String {
+    val trace = try {
+      info.traceInputStream?.use { stream ->
+        stream.readBytes().toString(Charsets.UTF_8)
+      } ?: ""
+    } catch (_: Throwable) {
+      ""
+    }
+    val cap = maxTombstoneBytes
+    return if (cap > 0 && trace.length > cap) trace.substring(0, cap) else trace
   }
 
   private fun reasonName(reason: Int): String = when (reason) {

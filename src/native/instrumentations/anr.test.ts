@@ -3,7 +3,7 @@ import { Scout } from '../../core/scout';
 import { ATTR } from '../../core/attributes';
 import { SPAN } from '../../core/spans';
 import { makeRecorder, memoryPlatform, type Recorder } from '../../test/recorder';
-import { installNativeAnrDetector, type AnrPayload } from './anr';
+import { clearSavedAnrReports, installNativeAnrDetector, type AnrPayload } from './anr';
 import { installUiHangDetector } from './ui-hang';
 
 type Report = Record<string, unknown>;
@@ -31,6 +31,7 @@ function fakeModule(pending: Report[] = []) {
     notifyJsAlive: vi.fn(async () => {}),
     getPendingAnrReports: vi.fn(async () => [...stored]),
     ackAnrReport: vi.fn(async (_id: string) => {}),
+    setAnrReportSent: vi.fn(async (_id: string, _sent: boolean) => {}),
     addListener: vi.fn((_event: string, cb: (p: AnrPayload) => void) => {
       listener = cb;
       return { remove: () => (listener = null) };
@@ -135,6 +136,8 @@ describe('Android ANR spans', () => {
     await flushed();
     expect(flush).toHaveBeenCalled();
     expect(mod.ackAnrReport).not.toHaveBeenCalled();
+    // Marked sent before the export is confirmed: a kill now won't resend it.
+    expect(mod.setAnrReportSent).toHaveBeenCalledWith('r-1', true);
     ok();
     await flushed();
     expect(mod.ackAnrReport).toHaveBeenCalledWith('r-1');
@@ -151,6 +154,7 @@ describe('Android ANR spans', () => {
     mod.fire({ durationMs: 6000, source: 'main', reportId: 'r-1' });
     await flushed();
     expect(mod.ackAnrReport).not.toHaveBeenCalled();
+    expect(mod.setAnrReportSent).toHaveBeenLastCalledWith('r-1', false);
   });
 
   it('acknowledges after a failed export when the offline buffer kept it', async () => {
@@ -165,6 +169,47 @@ describe('Android ANR spans', () => {
     mod.fire({ durationMs: 6000, source: 'main', reportId: 'r-1' });
     await flushed();
     expect(mod.ackAnrReport).toHaveBeenCalledWith('r-1');
+  });
+
+  it('sends anr.recovered and the JS-also-stuck flag', async () => {
+    const s = await makeScout();
+    const mod = fakeModule();
+    dispose = await installNativeAnrDetector(s, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    mod.fire({
+      durationMs: 6000,
+      source: 'main',
+      recovered: 'true',
+      jsAlsoUnresponsive: true,
+    });
+    mod.fire({ durationMs: 15_000, source: 'main', recovered: 'false' });
+    const [a, b] = anrSpans().map((x) => x.attributes);
+    expect(a![ATTR.ANR_RECOVERED]).toBe('true');
+    expect(a![ATTR.ANR_JS_ALSO_UNRESPONSIVE]).toBe('true');
+    expect(b![ATTR.ANR_RECOVERED]).toBe('false');
+    expect(b![ATTR.ANR_JS_ALSO_UNRESPONSIVE]).toBeUndefined();
+  });
+
+  it('keeps the saved report when the SDK was disabled before the hang ended', async () => {
+    const s = await makeScout();
+    const mod = fakeModule();
+    dispose = await installNativeAnrDetector(s, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    await s.setEnabled(false);
+    mod.fire({ durationMs: 6000, source: 'main', reportId: 'r-1' });
+    await flushed();
+    expect(anrSpans()).toHaveLength(0);
+    expect(mod.ackAnrReport).not.toHaveBeenCalled();
+  });
+
+  it('clears saved reports when ANR detection is off', () => {
+    const mod = { ...fakeModule(), clearAnrReports: vi.fn(async () => {}) };
+    clearSavedAnrReports(mod);
+    expect(mod.clearAnrReports).toHaveBeenCalled();
   });
 
   it('does nothing off Android', async () => {
@@ -258,6 +303,47 @@ describe('ANR reports replayed on the next launch', () => {
     });
     expect(anrSpans()).toHaveLength(0);
     expect(mod.ackAnrReport).toHaveBeenCalledWith('r-old');
+  });
+
+  it('leaves saved reports alone while the SDK is disabled, and sends them once enabled', async () => {
+    const s = await makeScout();
+    await s.setEnabled(false);
+    const mod = fakeModule([saved()]);
+    let off = await installNativeAnrDetector(s, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    expect(mod.getPendingAnrReports).not.toHaveBeenCalled();
+    expect(mod.ackAnrReport).not.toHaveBeenCalled();
+    off();
+    await s.setEnabled(true);
+    off = await installNativeAnrDetector(s, 5000, { module: mod, platform: 'android' });
+    expect(anrSpans()).toHaveLength(1);
+    expect(mod.ackAnrReport).toHaveBeenCalledWith('r-old');
+    dispose = off;
+  });
+
+  it('carries the OS thread dump and the delivering session when none was saved', async () => {
+    const s = await makeScout();
+    const mod = fakeModule([
+      saved({
+        'crash.previous_session_id': undefined,
+        'crash.session_started_at': undefined,
+        'crash.tombstone': '----- pid 4242 -----',
+        'anr.killed_by_os': 'true',
+        'anr.recovered': 'false',
+      }),
+    ]);
+    dispose = await installNativeAnrDetector(s, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    const attrs = one(anrSpans()).attributes;
+    expect(attrs[ATTR.CRASH_TOMBSTONE]).toBe('----- pid 4242 -----');
+    expect(attrs['anr.killed_by_os']).toBe('true');
+    expect(attrs[ATTR.ANR_RECOVERED]).toBe('false');
+    expect(attrs['crash.session_source']).toBe('delivery');
+    expect(attrs[ATTR.SESSION_ID]).toBe(s.sessionId);
   });
 
   it('skips a report without an id', async () => {

@@ -3,10 +3,12 @@ import Foundation
 /// The hang watchdog's decisions for one thread, one poll at a time. Kept free
 /// of KSCrash and UIKit so `make test-ios` covers it.
 ///
-/// Time the watchdog itself was not running is not counted as hang time: when
-/// its sleep overshoots by more than `stallToleranceMs` the whole process was
-/// suspended or starved (an app resumed from the background, a debugger
-/// pause), and the thread it watches had no chance to answer either.
+/// When the watchdog's sleep overshoots by more than `stallToleranceMs` the
+/// whole process was probably suspended or starved (an app resumed from the
+/// background, a debugger pause), and the thread it watches had no chance to
+/// answer either. Detection then waits `stallGraceMs`: a thread that answers
+/// in it was never hung, and one that does not is judged on its full
+/// silence, suspension included.
 ///
 /// A hang is reported once: when the thread answers again, with its real
 /// length (`hang_end`), or once it has lasted `reportAfterMs` past detection,
@@ -22,15 +24,14 @@ struct HangSampler {
   static let durationHangEnd = "hang_end"
   static let durationOngoing = "ongoing"
   static let stallToleranceMs = 500
+  static let stallGraceMs = 500
   static let reportAfterMs = 10_000
 
   let thresholdMs: Int
   let pollMs: Int
 
   private(set) var inHang = false
-  private var frozenTotalMs = 0
-  private var frozenAtHeartbeat = 0
-  private var seenHeartbeatNs: UInt64?
+  private var graceUntilNs: UInt64 = 0
   private var hangStartNs: UInt64 = 0
   private var detectionMs = 0
   private var durationMs = 0
@@ -44,20 +45,16 @@ struct HangSampler {
   /// `nowNs` and `heartbeatNs` share one monotonic clock; `sleptMs` is how
   /// long the watchdog's sleep actually took.
   mutating func onPoll(nowNs: UInt64, sleptMs: Int, heartbeatNs: UInt64) -> Event? {
-    // Charged from the previous poll's total: a heartbeat seen now happened
-    // after it, so one that landed mid-stall gets the whole stall forgiven.
-    if heartbeatNs != seenHeartbeatNs {
-      seenHeartbeatNs = heartbeatNs
-      frozenAtHeartbeat = frozenTotalMs
+    if sleptMs - pollMs > Self.stallToleranceMs {
+      graceUntilNs = nowNs + UInt64(Self.stallGraceMs) * 1_000_000
     }
-    let stalled = sleptMs - pollMs
-    if stalled > Self.stallToleranceMs { frozenTotalMs += stalled }
     // A heartbeat newer than `nowNs` (written between the two reads) is no lag.
-    let raw = heartbeatNs >= nowNs ? 0 : Int((nowNs - heartbeatNs) / 1_000_000)
-    let elapsed = max(0, raw - (frozenTotalMs - frozenAtHeartbeat))
+    let elapsed = heartbeatNs >= nowNs ? 0 : Int((nowNs - heartbeatNs) / 1_000_000)
 
     if elapsed >= thresholdMs {
       if !inHang {
+        // Just after a stall: give the thread its chance to answer first.
+        if nowNs < graceUntilNs { return nil }
         inHang = true
         reported = false
         hangStartNs = heartbeatNs

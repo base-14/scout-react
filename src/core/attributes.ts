@@ -202,6 +202,14 @@ export const ATTR = {
   ANR_REPORT_ID: 'anr.report_id',
   /** `next_launch` when a later launch sent the report; absent when live. */
   ANR_DELIVERY: 'anr.delivery',
+  /** `"true"` when the thread answered again, `"false"` when the report went
+   *  out while it was still hung or the process ended in the hang. */
+  ANR_RECOVERED: 'anr.recovered',
+  /** The OS's ANR thread dump, on an ANR report the OS killed the app for. */
+  CRASH_TOMBSTONE: 'crash.tombstone',
+  /** `"true"` on a main-thread hang when the JS thread had not answered for
+   *  the threshold either; its stack is then in `anr.threads_json` too. */
+  ANR_JS_ALSO_UNRESPONSIVE: 'anr.js_also_unresponsive',
   UI_HANG_DURATION: 'ui_hang.duration',
   UI_HANG_THRESHOLD: 'ui_hang.threshold',
   UI_HANG_MAIN_THREAD_STACK: 'ui_hang.main_thread_stack',

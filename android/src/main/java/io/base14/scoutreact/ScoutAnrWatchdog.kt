@@ -18,6 +18,7 @@ class ScoutAnrWatchdog internal constructor(
   @Volatile private var running = false
   @Volatile private var lastMainHeartbeatMs = 0L
   @Volatile private var lastJsHeartbeatMs = 0L
+  @Volatile private var jsPaused = false
   private val mainHandler = Handler(Looper.getMainLooper())
 
   fun start() {
@@ -66,7 +67,7 @@ class ScoutAnrWatchdog internal constructor(
               "slept=${slept}ms inHang(m/j)=${monitor.inHang("main")}/${monitor.inHang("js")}",
           )
         }
-        for (event in monitor.onPoll(nowMs, slept, mainHeartbeat, jsHeartbeat)) {
+        for (event in monitor.onPoll(nowMs, slept, mainHeartbeat, jsHeartbeat, jsPaused)) {
           if (event !is ScoutAnrMonitor.Progress) Log.w(TAG, "$event")
           fireSafe(event)
         }
@@ -78,6 +79,17 @@ class ScoutAnrWatchdog internal constructor(
 
   fun notifyJsAlive() {
     lastJsHeartbeatMs = SystemClock.uptimeMillis()
+  }
+
+  /**
+   * Stops judging the JS thread while the app is in the background, where
+   * React Native pauses JS timers and so the heartbeat. On resume the JS
+   * thread starts afresh: the time away is not silence.
+   */
+  fun setJsPaused(paused: Boolean) {
+    if (!paused) lastJsHeartbeatMs = SystemClock.uptimeMillis()
+    jsPaused = paused
+    Log.i(TAG, "js tracking ${if (paused) "paused" else "resumed"}")
   }
 
   fun stop() {

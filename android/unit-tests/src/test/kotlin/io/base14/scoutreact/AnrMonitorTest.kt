@@ -1,10 +1,12 @@
 package io.base14.scoutreact
 
 import io.base14.scoutreact.ScoutAnrMonitor.Detected
+import io.base14.scoutreact.ScoutAnrMonitor.Discarded
 import io.base14.scoutreact.ScoutAnrMonitor.Ended
 import io.base14.scoutreact.ScoutAnrMonitor.Event
 import io.base14.scoutreact.ScoutAnrMonitor.Progress
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,6 +24,7 @@ class AnrMonitorTest {
     var jsHb = 0L
     var mainBlockedUntil = -1L
     var jsBlockedUntil = -1L
+    var jsPaused = false
     val events = mutableListOf<Event>()
 
     fun blockMain(fromNowMs: Long) { mainBlockedUntil = now + fromNowMs }
@@ -34,14 +37,14 @@ class AnrMonitorTest {
     fun poll(sleptMs: Long = POLL) {
       now += sleptMs
       if (sleptMs > POLL) {
-        events += monitor.onPoll(now, sleptMs, mainHb, jsHb)
+        events += monitor.onPoll(now, sleptMs, mainHb, jsHb, jsPaused)
         return
       }
       val mainFree = now >= mainBlockedUntil
       if (mainFree) mainHb = now
       // A JS timer fires on the main thread's next frame, then JS runs it.
       if (mainFree && now >= jsBlockedUntil && now - jsHb >= JS_INTERVAL) jsHb = now
-      events += monitor.onPoll(now, sleptMs, mainHb, jsHb)
+      events += monitor.onPoll(now, sleptMs, mainHb, jsHb, jsPaused)
     }
 
     fun run(ms: Long) {
@@ -151,6 +154,104 @@ class AnrMonitorTest {
     s.poll(sleptMs = 10_000)
     s.run(10_000)
     assertEquals(1, s.of<Detected>("main").size)
+  }
+
+  @Test
+  fun `after a stall a thread that never answers is judged on its full silence`() {
+    // The grace window is one recovery window, not a pardon: a main thread
+    // that is really stuck is reported as soon as it ends.
+    val s = Sim()
+    s.run(1000)
+    s.blockMain(60_000)
+    s.poll(sleptMs = 8000)
+    val stallAt = s.now
+    s.run(1000)
+    val detected = s.of<Detected>("main").single()
+    assertTrue("detected ${s.now - stallAt}ms after the stall", s.now - stallAt <= 1000)
+    assertTrue(detected.detectionMs >= 8000)
+  }
+
+  @Test
+  fun `no new hang is opened inside the grace window`() {
+    val s = Sim()
+    s.run(1000)
+    s.blockMain(60_000)
+    s.poll(sleptMs = 8000)
+    s.poll()
+    s.poll()
+    assertTrue("events: ${s.events}", s.of<Detected>("main").isEmpty())
+  }
+
+  @Test
+  fun `a JS hang's length leaves out the time main was blocked`() {
+    val s = Sim()
+    s.run(2000)
+    s.blockJs(12_000)
+    s.run(3000)
+    s.blockMain(3000)
+    s.run(15_000)
+    val ended = s.of<Ended>("js").single()
+    // JS silent from 2000 to 14000; main blocked ~3000 of that.
+    assertTrue("length ${ended.durationMs}", ended.durationMs in 8500..9600)
+  }
+
+  @Test
+  fun `a main hang with a stale JS heartbeat says so`() {
+    val s = Sim()
+    s.run(2000)
+    s.blockJs(30_000)
+    s.run(3000)
+    s.blockMain(10_000)
+    s.run(8000)
+    assertTrue(s.of<Detected>("main").single().jsAlsoUnresponsive)
+  }
+
+  @Test
+  fun `an ordinary main hang does not flag the JS thread`() {
+    val s = Sim()
+    s.run(2000)
+    s.blockMain(8000)
+    s.run(10_000)
+    assertFalse(s.of<Detected>("main").single().jsAlsoUnresponsive)
+  }
+
+  @Test
+  fun `the JS thread is not judged while paused and an open JS hang is dropped`() {
+    val s = Sim()
+    s.run(2000)
+    s.blockJs(60_000)
+    s.run(6000)
+    assertEquals(1, s.of<Detected>("js").size)
+    s.jsPaused = true
+    s.run(20_000)
+    assertEquals(1, s.of<Discarded>("js").size)
+    assertTrue(s.of<Ended>("js").isEmpty())
+    assertEquals("no new JS hang while paused", 1, s.of<Detected>("js").size)
+  }
+
+  @Test
+  fun `backgrounding stops the JS heartbeat without an ANR`() {
+    // React Native pauses JS timers in the background: 30s with no JS
+    // heartbeat, then the app comes back and the heartbeat is reset.
+    val s = Sim()
+    s.run(2000)
+    s.jsPaused = true
+    s.blockJs(30_000) // timers paused: no heartbeat
+    s.run(30_000)
+    s.jsPaused = false
+    s.jsHb = s.now
+    s.run(5000)
+    assertTrue("events: ${s.events}", s.events.isEmpty())
+  }
+
+  @Test
+  fun `progress slows down after a minute`() {
+    val s = Sim()
+    s.blockJs(200_000)
+    s.run(180_000)
+    val progress = s.of<Progress>("js")
+    val late = progress.filter { it.durationMs > 70_000 }
+    assertTrue("late progress ${late.size}", late.size in 10..13)
   }
 
   @Test

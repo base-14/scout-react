@@ -43,7 +43,7 @@ import { installNativeLifecycleTracker } from './instrumentations/lifecycle';
 import { installNativeNetworkTracker } from './instrumentations/network';
 import { installNativeNavigationTracker } from './instrumentations/navigation';
 import { installNativeCrashDetector } from './instrumentations/crash';
-import { installNativeAnrDetector } from './instrumentations/anr';
+import { clearSavedAnrReports, installNativeAnrDetector } from './instrumentations/anr';
 import { installNativeMemoryTracker } from './instrumentations/memory';
 import { installNativeCpuTracker } from './instrumentations/cpu';
 import { installOrientationTracker } from './instrumentations/orientation';
@@ -330,11 +330,40 @@ export const Scout = {
       dispose?.();
     };
     _disposers.push(stopCrashCapture);
+    // The ANR watchdog saves reports to disk and its install replays earlier
+    // ones: like crash capture, it runs only while enabled, from the first
+    // enabled point after the session context is pushed (anrReady).
+    let disposeAnr: (() => void) | null = null;
+    let anrStarting: Promise<void> | null = null;
+    let anrReady = false;
+    const startAnr = async () => {
+      if (!resolved.enableAnrDetection || !anrReady || disposeAnr || anrStarting) return;
+      if (!core.enabled) return;
+      anrStarting = (async () => {
+        disposeAnr = await installNativeAnrDetector(core, resolved.anrThresholdMs, {
+          flushTraces: () => traceProvider.forceFlush(),
+          ackOnExportFailure: resolved.offlineBuffer.enabled,
+        });
+      })();
+      try {
+        await anrStarting;
+      } finally {
+        anrStarting = null;
+      }
+      if (!core.enabled) stopAnr();
+    };
+    const stopAnr = () => {
+      const dispose = disposeAnr;
+      disposeAnr = null;
+      dispose?.();
+    };
+    _disposers.push(stopAnr);
     core.onEnabledChange(async (enabled) => {
       if (enabled) {
         gate.setExporting(true);
         drainOffline();
         await startCrashCapture();
+        await startAnr();
         return;
       }
       // What was recorded while enabled still goes out; then nothing does.
@@ -345,6 +374,7 @@ export const Scout = {
       ]);
       gate.setExporting(false);
       stopCrashCapture();
+      stopAnr();
     });
     try {
       await core.bootstrap();
@@ -386,13 +416,6 @@ export const Scout = {
       _disposers.push(installNativeLifecycleTracker(core, () => Scout.flush()));
     if (resolved.enableNetworkTracking)
       _disposers.push(installNativeNetworkTracker(core));
-    if (resolved.enableAnrDetection)
-      _disposers.push(
-        await installNativeAnrDetector(core, resolved.anrThresholdMs, {
-          flushTraces: () => traceProvider.forceFlush(),
-          ackOnExportFailure: resolved.offlineBuffer.enabled,
-        }),
-      );
     const vitalsIntervalMs = resolved.vitalsCollectionIntervalSeconds * 1000;
     if (resolved.enableMemoryMetrics)
       _disposers.push(installNativeMemoryTracker(core, vitalsIntervalMs));
@@ -457,6 +480,14 @@ export const Scout = {
         });
       }
     } catch {}
+    // After the session context push: a hang detected from here on is saved
+    // under the session it happened in.
+    if (resolved.enableAnrDetection) {
+      anrReady = true;
+      await startAnr();
+    } else {
+      clearSavedAnrReports();
+    }
     const coldDurationSec =
       nativeStartMs !== null
         ? (Date.now() - nativeStartMs) / 1000
