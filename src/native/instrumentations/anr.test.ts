@@ -305,6 +305,26 @@ describe('ANR reports replayed on the next launch', () => {
     expect(mod.ackAnrReport).toHaveBeenCalledWith('r-old');
   });
 
+  it('unmarks a report it drops while the SDK is disabled', async () => {
+    const s = await makeScout();
+    const mod = fakeModule();
+    dispose = await installNativeAnrDetector(s, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    await s.setEnabled(false);
+    mod.fire({
+      durationMs: 6000,
+      source: 'main',
+      reportId: 'r-1',
+      durationSource: 'ongoing',
+    });
+    await flushed();
+    expect(anrSpans()).toHaveLength(0);
+    expect(mod.ackAnrReport).not.toHaveBeenCalled();
+    expect(mod.setAnrReportSent).toHaveBeenCalledWith('r-1', false);
+  });
+
   it('leaves saved reports alone while the SDK is disabled, and sends them once enabled', async () => {
     const s = await makeScout();
     await s.setEnabled(false);

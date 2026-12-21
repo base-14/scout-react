@@ -187,8 +187,13 @@ export async function installNativeAnrDetector(
       attrs[ATTR.ANR_THREAD_COUNT] = payload.threadCount;
     }
     // Disabled meanwhile: the span is not sent, so the saved report stays for
-    // a later launch (dated while enabled, it is replayed then).
-    if (!scout.enabled) return;
+    // a later launch (dated while enabled, it is replayed then). An ongoing
+    // report was marked sent natively; unmarked, so its replay isn't flagged
+    // as a possible duplicate of a span that never went out.
+    if (!scout.enabled) {
+      if (reportId) setSent([reportId], false);
+      return;
+    }
     try {
       // The hang belongs in the span's duration, not only in an attribute.
       // The native side says when it started and ended; an older one doesn't,

@@ -255,6 +255,38 @@ class AnrReportTest {
   }
 
   @Test
+  fun `an ongoing hang that ends before its ack still covers a kill just after the end`() {
+    val st = store()
+    val sent = mutableListOf<Map<String, Any>>()
+    val r = reporter(st, sent)
+    r.onEvent(ScoutAnrMonitor.Detected("main", 5000, uptime - 5000))
+    r.onEvent(ScoutAnrMonitor.Ended("main", 15_000, ScoutAnrMonitor.DURATION_ONGOING, uptime))
+    val id = sent.single()["reportId"] as String
+    // The confirmation waits for main, so the end is recorded first.
+    r.onEvent(ScoutAnrMonitor.RecoveredAfterReport("main", 20_000, uptime + 5000))
+    st.acknowledge(id)
+    val end = wall + 5000
+    assertTrue(st.coverExitAnr(100, end + 5000, null))
+    assertFalse(st.coverExitAnr(100, end + ScoutAnrReportStore.EXIT_END_SLACK_MS + 1, null))
+  }
+
+  @Test
+  fun `an ongoing hang that ended takes in a kill just after the end if the ack never came`() {
+    val st = store()
+    val sent = mutableListOf<Map<String, Any>>()
+    val r = reporter(st, sent)
+    r.onEvent(ScoutAnrMonitor.Detected("main", 5000, uptime - 5000))
+    r.onEvent(ScoutAnrMonitor.Ended("main", 15_000, ScoutAnrMonitor.DURATION_ONGOING, uptime))
+    r.onEvent(ScoutAnrMonitor.RecoveredAfterReport("main", 20_000, uptime + 5000))
+    // The process dies before the ack; the next launch reads the exit record.
+    assertTrue(st.coverExitAnr(100, wall + 10_000, "dump"))
+    val saved = st.takePending(999).single()
+    assertEquals("true", saved.getString("anr.killed_by_os"))
+    assertEquals("dump", saved.getString("crash.tombstone"))
+    assertFalse("internal marker", ScoutAnrReporter.toMap(saved).keys.any { it.startsWith("anr.reported") })
+  }
+
+  @Test
   fun `a late hang end gives the saved report its real length and source`() {
     val st = store()
     val sent = mutableListOf<Map<String, Any>>()

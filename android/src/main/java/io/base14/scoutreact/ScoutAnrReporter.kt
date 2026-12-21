@@ -106,6 +106,10 @@ internal class ScoutAnrReporter(
     )
     // Only a hang that ended has an end; an ongoing one was still going.
     if (recovered == "true") fields[HANG_END_MS] = endWall
+    // Its end, recorded later, must not drop it from exit-record matching.
+    if (e.durationSource == ScoutAnrMonitor.DURATION_ONGOING) {
+      fields[ScoutAnrReportStore.REPORTED_ONGOING] = true
+    }
     store?.update(o.id, fields)
     if (e.durationSource == ScoutAnrMonitor.DURATION_ONGOING) {
       reportedOngoing[e.source] = o.id

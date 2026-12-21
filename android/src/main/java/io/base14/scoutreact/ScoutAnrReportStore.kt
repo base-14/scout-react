@@ -213,7 +213,7 @@ internal class ScoutAnrReportStore(
   /**
    * Whether an ANR report covers the OS's exit record of [pid] killed for an
    * ANR at [deathMs]: a main-thread hang of that process that never recovered
-   * (`process_exit` or `ongoing`), started at most [EXIT_MATCH_WINDOW_MS]
+   * (`process_exit` or `ongoing`) or was first sent as `ongoing`, started at most [EXIT_MATCH_WINDOW_MS]
    * before the death (and, if its end is known, ended at most
    * [EXIT_END_SLACK_MS] before it), still waiting here or already delivered.
    * Of several, the latest to start at or before the death. A waiting one
@@ -260,11 +260,16 @@ internal class ScoutAnrReportStore(
     return false
   }
 
-  /** A main-thread hang that never recovered: one the OS may kill the app for. */
+  /**
+   * A main-thread hang the OS may kill the app for: one that never recovered,
+   * or one sent as `ongoing` that ended later (the OS's dialog outlives the
+   * hang; [EXIT_END_SLACK_MS] bounds how long after the end).
+   */
   private fun couldBeKilledFor(report: JSONObject): Boolean =
     report.optString(ScoutAnrReporter.SOURCE_THREAD, ScoutAnrMonitor.SOURCE_MAIN) ==
       ScoutAnrMonitor.SOURCE_MAIN &&
-      report.optString(ScoutAnrReporter.DURATION_SOURCE) != ScoutAnrMonitor.DURATION_HANG_END
+      (report.optString(ScoutAnrReporter.DURATION_SOURCE) != ScoutAnrMonitor.DURATION_HANG_END ||
+        report.optBoolean(REPORTED_ONGOING, false))
 
   private fun remember(id: String, pid: Int, hangStart: Long, hangEnd: Long) {
     if (pid < 0 || hangStart <= 0) return
@@ -320,6 +325,8 @@ internal class ScoutAnrReportStore(
     const val ATTEMPTS = "scout.delivery_attempts"
     const val CLAIMED_BY = "scout.claimed_by_pid"
     const val SENT = "scout.sent"
+    /** Sent as `ongoing` before its hang ended; internal, never on the span. */
+    const val REPORTED_ONGOING = "scout.reported_ongoing"
     const val WRITTEN_AT = "scout.written_at"
     const val MAX_ATTEMPTS = 3
     const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
