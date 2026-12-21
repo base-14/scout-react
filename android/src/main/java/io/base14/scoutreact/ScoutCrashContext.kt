@@ -30,6 +30,13 @@ internal class ScoutCrashContext {
     snapshot = snapshot.copy(userContext = json)
   }
 
+  /**
+   * The breadcrumb trail as JSON, as last pushed from JS. Saved with an ANR
+   * report, which may be replayed on a later launch; not part of
+   * [reportFields], which the JVM crash writer uses.
+   */
+  @Volatile var breadcrumbs: String = ""
+
   /** The report fields for the current snapshot; blank values left out. */
   fun reportFields(): Map<String, String> {
     val s = snapshot

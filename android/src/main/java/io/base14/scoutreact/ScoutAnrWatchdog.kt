@@ -5,14 +5,20 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 
-class ScoutAnrWatchdog(
+/**
+ * Polls the main and JS threads every [POLL_INTERVAL_MS] and hands the
+ * decisions [ScoutAnrMonitor] makes to [onEvent]. Times in the events are
+ * `SystemClock.uptimeMillis()`.
+ */
+class ScoutAnrWatchdog internal constructor(
   private val thresholdMs: Long,
-  private val onAnrDetected: (Long, String) -> Unit,
+  private val onEvent: (ScoutAnrMonitor.Event) -> Unit,
 ) {
   private var watchdogThread: Thread? = null
   @Volatile private var running = false
   @Volatile private var lastMainHeartbeatMs = 0L
   @Volatile private var lastJsHeartbeatMs = 0L
+  @Volatile private var jsPaused = false
   private val mainHandler = Handler(Looper.getMainLooper())
 
   fun start() {
@@ -25,8 +31,7 @@ class ScoutAnrWatchdog(
     val pollMs = POLL_INTERVAL_MS.coerceAtMost(thresholdMs)
     Log.i(TAG, "start threshold=${thresholdMs}ms poll=${pollMs}ms")
     watchdogThread = Thread({
-      val mainDetector = ScoutHangDetector(thresholdMs, MAIN_RECOVERY_MS)
-      val jsDetector = ScoutHangDetector(thresholdMs, JS_RECOVERY_MS)
+      val monitor = ScoutAnrMonitor(thresholdMs, pollMs)
       var pendingMainHeartbeat = false
       var cycle = 0L
       while (running) {
@@ -37,34 +42,34 @@ class ScoutAnrWatchdog(
             pendingMainHeartbeat = false
           }
         }
+        val sleptFrom = SystemClock.uptimeMillis()
         try {
           Thread.sleep(pollMs)
         } catch (_: InterruptedException) {
           break
         }
         val nowMs = SystemClock.uptimeMillis()
-        val elapsedMain = nowMs - lastMainHeartbeatMs
-        val elapsedJs = nowMs - lastJsHeartbeatMs
+        val mainHeartbeat = lastMainHeartbeatMs
+        val jsHeartbeat = lastJsHeartbeatMs
         cycle++
+        val slept = nowMs - sleptFrom
         // 100ms polling makes a per-cycle log far too chatty; log once a
-        // second, or whenever a thread is visibly lagging.
+        // second, or whenever a thread is visibly lagging or the watchdog
+        // itself overslept.
         if (cycle % LOG_EVERY_N_CYCLES == 0L ||
-          elapsedMain > MAIN_RECOVERY_MS ||
-          elapsedJs > JS_RECOVERY_MS
+          nowMs - mainHeartbeat > ScoutAnrMonitor.MAIN_RECOVERY_MS ||
+          nowMs - jsHeartbeat > ScoutAnrMonitor.JS_RECOVERY_MS ||
+          slept - pollMs > ScoutAnrMonitor.STALL_TOLERANCE_MS
         ) {
           Log.i(
             TAG,
-            "cycle=$cycle main=${elapsedMain}ms js=${elapsedJs}ms " +
-              "inHang(m/j)=${mainDetector.inHang}/${jsDetector.inHang}",
+            "cycle=$cycle main=${nowMs - mainHeartbeat}ms js=${nowMs - jsHeartbeat}ms " +
+              "slept=${slept}ms inHang(m/j)=${monitor.inHang("main")}/${monitor.inHang("js")}",
           )
         }
-        if (mainDetector.onSample(elapsedMain)) {
-          Log.w(TAG, "MAIN THREAD ANR elapsed=${elapsedMain}ms")
-          fireSafe(elapsedMain, "main")
-        }
-        if (jsDetector.onSample(elapsedJs)) {
-          Log.w(TAG, "JS THREAD ANR elapsed=${elapsedJs}ms")
-          fireSafe(elapsedJs, "js")
+        for (event in monitor.onPoll(nowMs, slept, mainHeartbeat, jsHeartbeat, jsPaused)) {
+          if (event !is ScoutAnrMonitor.Progress) Log.w(TAG, "$event")
+          fireSafe(event)
         }
       }
       Log.i(TAG, "watchdog loop exited")
@@ -76,6 +81,17 @@ class ScoutAnrWatchdog(
     lastJsHeartbeatMs = SystemClock.uptimeMillis()
   }
 
+  /**
+   * Stops judging the JS thread while the app is in the background, where
+   * React Native pauses JS timers and so the heartbeat. What happens on
+   * resume is [ScoutAnrMonitor]'s call: the time away is not silence, but a
+   * JS hang open since before the pause is still the same hang.
+   */
+  fun setJsPaused(paused: Boolean) {
+    jsPaused = paused
+    Log.i(TAG, "js tracking ${if (paused) "paused" else "resumed"}")
+  }
+
   fun stop() {
     Log.i(TAG, "stop")
     running = false
@@ -83,24 +99,17 @@ class ScoutAnrWatchdog(
     watchdogThread = null
   }
 
-  private fun fireSafe(elapsed: Long, source: String) {
+  private fun fireSafe(event: ScoutAnrMonitor.Event) {
     try {
-      onAnrDetected(elapsed, source)
+      onEvent(event)
     } catch (t: Throwable) {
-      Log.e(TAG, "onAnrDetected threw: $t")
+      Log.e(TAG, "onEvent threw: $t")
     }
   }
 
   companion object {
     private const val TAG = "ScoutAnrWatchdog"
     private const val POLL_INTERVAL_MS = 100L
-    /** Elapsed-since-ping below which the main thread counts as recovered. */
-    private const val MAIN_RECOVERY_MS = 500L
-    /**
-     * The JS thread heartbeats far less often than the main looper, so it
-     * needs a slacker recovery window to avoid flapping in and out of hang.
-     */
-    private const val JS_RECOVERY_MS = 2000L
     /** 50 cycles × 100ms = one heartbeat log every 5s, as before. */
     private const val LOG_EVERY_N_CYCLES = 50L
   }

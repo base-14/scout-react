@@ -26,6 +26,30 @@ import java.util.UUID
 class ScoutCrashModule : Module() {
   private var anrWatchdog: ScoutAnrWatchdog? = null
 
+  /** The host's last pause/resume this module saw; null before the first. */
+  @Volatile private var hostResumedSeen: Boolean? = null
+
+  /**
+   * Whether the React host is resumed (in the foreground), so a watchdog
+   * started in the background begins with JS tracking paused. The pause and
+   * resume this module has seen win; before the first, the React context's
+   * lifecycle state, read reflectively since the module doesn't depend on
+   * react-android. Unknown counts as resumed, as before.
+   */
+  private fun hostResumed(): Boolean {
+    hostResumedSeen?.let { return it }
+    return try {
+      val rc = appContext.reactContext ?: return true
+      val state = rc.javaClass.getMethod("getLifecycleState").invoke(rc) ?: return true
+      state.toString() == "RESUMED"
+    } catch (_: Throwable) {
+      true
+    }
+  }
+
+  private fun anrStore(): ScoutAnrReportStore? =
+    appContext.reactContext?.let { ScoutAnrStores.get(it) }
+
   override fun definition() = ModuleDefinition {
     Name("ScoutCrash")
 
@@ -37,7 +61,19 @@ class ScoutCrashModule : Module() {
       val dir = java.io.File(ctx.filesDir, "scout-crash/pending").apply { mkdirs() }
       ScoutNdkSignalHandler.installIfNeeded(dir.absolutePath)
       ScoutNativeContextPusher.install(ctx)
-      ScoutExitInfoCollector.drain(ctx, dir)
+      ScoutExitInfoCollector.drain(ctx, dir, ScoutAnrStores.get(ctx))
+    }
+
+    // React Native stops JS timers in the background, the JS heartbeat
+    // included: the JS thread isn't judged until the app is back.
+    OnActivityEntersBackground {
+      hostResumedSeen = false
+      anrWatchdog?.setJsPaused(true)
+    }
+
+    OnActivityEntersForeground {
+      hostResumedSeen = true
+      anrWatchdog?.setJsPaused(false)
     }
 
     OnDestroy {
@@ -49,24 +85,51 @@ class ScoutCrashModule : Module() {
       android.util.Log.i("ScoutAnrWatchdog", "startAnrDetection JS->native thresholdMs=$thresholdMs")
       if (thresholdMs <= 0) return@AsyncFunction
       anrWatchdog?.stop()
-      val wd = ScoutAnrWatchdog(thresholdMs.toLong()) { duration, source ->
-        android.util.Log.w("ScoutAnrWatchdog", "callback firing — source=$source duration=${duration}ms")
-        val dump = ScoutThreadDumpCollector.capture(source)
-        val payload = HashMap<String, Any>()
-        payload["durationMs"] = duration
-        payload["thresholdMs"] = thresholdMs.toLong()
-        payload["source"] = source
-        dump["main_thread_stack"]?.let { payload["mainThreadStack"] = it }
-        dump["threads_json"]?.let { payload["threadsJson"] = it }
+      val reporter = ScoutAnrReporter(
+        store = anrStore(),
+        thresholdMs = thresholdMs.toLong(),
+        release = appContext.reactContext?.let { ScoutAppRelease.current(it) },
+        pid = Process.myPid(),
+        uptimeMs = SystemClock::uptimeMillis,
+        wallMs = System::currentTimeMillis,
+        captureStack = ScoutThreadDumpCollector::capture,
+      ) { payload ->
         try {
           this@ScoutCrashModule.sendEvent("ScoutAnr", payload)
-          android.util.Log.i("ScoutAnrWatchdog", "sendEvent OK source=$source")
+          android.util.Log.i("ScoutAnrWatchdog", "sendEvent OK source=${payload["source"]}")
         } catch (t: Throwable) {
           android.util.Log.e("ScoutAnrWatchdog", "sendEvent FAILED: $t")
         }
       }
+      val wd = ScoutAnrWatchdog(thresholdMs.toLong(), reporter::onEvent)
+      // Started while the app is in the background (a headless task, a
+      // restart after a kill): JS timers are paused from the outset.
+      wd.setJsPaused(!hostResumed())
       anrWatchdog = wd
       wd.start()
+    }
+
+    // ANR reports a previous process saved and never confirmed sent: replayed
+    // by JS, then acknowledged one by one.
+    AsyncFunction("getPendingAnrReports") { ->
+      val store = anrStore() ?: return@AsyncFunction emptyList<Map<String, Any?>>()
+      store.takePending(Process.myPid()).map { ScoutAnrReporter.toMap(it) }
+    }
+
+    // JS has the report's span out (or in the offline buffer): forget it.
+    AsyncFunction("ackAnrReport") { reportId: String ->
+      anrStore()?.acknowledge(reportId)
+    }
+
+    // The report's span went to the exporter (true), or its export failed (false).
+    AsyncFunction("setAnrReportSent") { reportId: String, sent: Boolean ->
+      anrStore()?.setSent(reportId, sent)
+    }
+
+    // ANR detection is off: reports saved earlier will never be sent.
+    AsyncFunction("clearAnrReports") { ->
+      val ctx = appContext.reactContext
+      if (ctx != null) anrStore()?.clear(File(ctx.filesDir, "scout-crash/pending"))
     }
 
     AsyncFunction("stopAnrDetection") { ->
@@ -188,6 +251,7 @@ class ScoutCrashModule : Module() {
     }
 
     AsyncFunction("setBreadcrumbs") { json: String ->
+      ScoutCrashContext.current.breadcrumbs = json
       ScoutNdkSignalHandler.setBreadcrumbsIfLoaded(json)
     }
 
@@ -440,13 +504,22 @@ private object ScoutNativeContextPusher {
   }
 }
 
+/** One ANR report store per process, shared by the watchdog, JS and the exit-info drain. */
+private object ScoutAnrStores {
+  @Volatile private var store: ScoutAnrReportStore? = null
+
+  @Synchronized
+  fun get(ctx: Context): ScoutAnrReportStore =
+    store ?: ScoutAnrReportStore(File(ctx.filesDir, "scout-crash/anr")).also { store = it }
+}
+
 private object ScoutExitInfoCollector {
   private const val PREFS = "scout_exit_info"
   private const val KEY_LAST_TIMESTAMP = "last_timestamp"
   private const val KEY_PROCESS_RELEASES = "process_releases"
   @Volatile var maxTombstoneBytes: Int = 131072
 
-  fun drain(ctx: Context, dir: File) {
+  fun drain(ctx: Context, dir: File, anrStore: ScoutAnrReportStore? = null) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
     val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
       ?: return
@@ -490,6 +563,13 @@ private object ScoutExitInfoCollector {
           info.timestamp,
           deaths,
         )
+        // An ANR kill a saved watchdog report already covers is sent once,
+        // as that report, which takes the OS's thread dump along.
+        if (crashType == "anr" && anrStore != null &&
+          anrStore.coverExitAnr(info.pid, info.timestamp, readTrace(info), info.description)
+        ) {
+          continue
+        }
         writeReport(dir, info, crashType ?: exitReason!!, isExit = crashType == null, release = release)
       } catch (_: Throwable) {
 
@@ -566,23 +646,27 @@ private object ScoutExitInfoCollector {
       for ((k, v) in ScoutCrashRelease.attributes(release)) put(k, v)
       
       
-      val trace = try {
-        info.traceInputStream?.use { stream ->
-          stream.readBytes().toString(Charsets.UTF_8)
-        } ?: ""
-      } catch (_: Throwable) {
-        ""
-      }
-      if (trace.isNotEmpty()) {
-        val cap = ScoutExitInfoCollector.maxTombstoneBytes
-        put("crash.tombstone", if (cap > 0 && trace.length > cap) trace.substring(0, cap) else trace)
-      }
+      val trace = readTrace(info)
+      if (trace.isNotEmpty()) put("crash.tombstone", trace)
       // ISO-8601 for parity with every other crash path (the numeric form
       // stays available as crash.death_timestamp_ms).
       put("crash.timestamp", ScoutTimeFormat.isoUtc(info.timestamp))
     }
     val out = File(dir, "exit_${info.pid}_${info.timestamp}.json")
     out.writeText(obj.toString())
+  }
+
+  /** The record's trace (the tombstone or ANR thread dump), capped; empty when none. */
+  private fun readTrace(info: ApplicationExitInfo): String {
+    val trace = try {
+      info.traceInputStream?.use { stream ->
+        stream.readBytes().toString(Charsets.UTF_8)
+      } ?: ""
+    } catch (_: Throwable) {
+      ""
+    }
+    val cap = maxTombstoneBytes
+    return if (cap > 0 && trace.length > cap) trace.substring(0, cap) else trace
   }
 
   private fun reasonName(reason: Int): String = when (reason) {
@@ -656,7 +740,7 @@ private object ScoutAccessibilityQueries {
 
 private object ScoutCrashInstaller {
   @Volatile var isInstalled: Boolean = false
-  private var crashDir: File? = null
+  private var pending: ScoutPendingReports? = null
   // Read once at install: the uncaught-exception path must not depend on the
   // PackageManager while the process is dying.
   private var release: ScoutRelease? = null
@@ -666,7 +750,7 @@ private object ScoutCrashInstaller {
   fun installIfNeeded(context: Context) {
     if (isInstalled) return
     val dir = File(context.filesDir, "scout-crash/pending").apply { mkdirs() }
-    crashDir = dir
+    pending = ScoutPendingReports(dir)
     release = ScoutAppRelease.current(context)
 
     previousHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -682,24 +766,12 @@ private object ScoutCrashInstaller {
     isInstalled = true
   }
 
-  fun readPendingReports(): List<Map<String, Any?>> {
-    val dir = crashDir ?: return emptyList()
-    if (!dir.exists()) return emptyList()
-    val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: return emptyList()
-    return files.sortedBy { it.lastModified() }.mapNotNull { f ->
-      try {
-        val json = JSONObject(f.readText())
-        json.toMap()
-      } catch (_: Throwable) {
-        null
-      }
-    }
-  }
+  fun readPendingReports(): List<Map<String, Any?>> =
+    pending?.read()?.map { it.toMap() } ?: emptyList()
 
+  /** Deletes only the reports the last read returned (see [ScoutPendingReports]). */
   fun clearPendingReports() {
-    val dir = crashDir ?: return
-    if (!dir.exists()) return
-    dir.listFiles()?.forEach { it.delete() }
+    pending?.clear()
   }
 
   private fun writeReport(dir: File, thread: Thread, throwable: Throwable) {
