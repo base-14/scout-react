@@ -283,7 +283,10 @@ class AnrReportTest {
     val saved = st.takePending(999).single()
     assertEquals("true", saved.getString("anr.killed_by_os"))
     assertEquals("dump", saved.getString("crash.tombstone"))
-    assertFalse("internal marker", ScoutAnrReporter.toMap(saved).keys.any { it.startsWith("anr.reported") })
+    // The marker is saved under scout.*, which a replay never puts on the span
+    // (it sends anr.* keys only; anr.test.ts checks that side).
+    assertTrue(saved.optBoolean(ScoutAnrReportStore.REPORTED_ONGOING))
+    assertFalse(ScoutAnrReportStore.REPORTED_ONGOING.startsWith("anr."))
   }
 
   @Test
@@ -299,6 +302,54 @@ class AnrReportTest {
     assertEquals("hang_end", saved.getString("anr.duration_source"))
     assertEquals("true", saved.getString("anr.recovered"))
     assertEquals(21_000L, saved.getLong("anr.hang_end_ms") - saved.getLong("anr.hang_start_ms"))
+  }
+
+  @Test
+  fun `a late hang end with a freeze taken out keeps the start the kill is matched from`() {
+    val st = store()
+    val sent = mutableListOf<Map<String, Any>>()
+    val r = reporter(st, sent)
+    val start = wall - 5000
+    r.onEvent(ScoutAnrMonitor.Detected("main", 5000, uptime - 5000))
+    uptime += 10_000
+    wall += 10_000
+    r.onEvent(ScoutAnrMonitor.Ended("main", 15_000, ScoutAnrMonitor.DURATION_ONGOING, uptime))
+    // It ends 30 min 2 s after it started; a 10 s freeze is left out of its length.
+    val end = start + ScoutAnrReportStore.EXIT_MATCH_WINDOW_MS + 2_000
+    uptime += end - wall
+    wall = end
+    r.onEvent(ScoutAnrMonitor.RecoveredAfterReport("main", end - start - 10_000, uptime))
+    // A kill 1 s later is 30 min 3 s after the hang started: outside the window,
+    // although it is inside it counted from end - length.
+    assertFalse(st.coverExitAnr(100, end + 1_000, null))
+    // The span still runs for the length reported.
+    val saved = st.takePending(999).single()
+    assertEquals(end - start - 10_000, saved.getLong("anr.hang_end_ms") - saved.getLong("anr.hang_start_ms"))
+    // Delivered: the ledger entry is matched from the same start.
+    st.acknowledge(saved.getString("anr.report_id"))
+    assertFalse(st.coverExitAnr(100, end + 1_000, null))
+    assertTrue(st.coverExitAnr(100, end - 60_000, null))
+  }
+
+  @Test
+  fun `the saved report and the event say which thread's stack was read`() {
+    val st = store()
+    val sent = mutableListOf<Map<String, Any>>()
+    val r = ScoutAnrReporter(
+      store = st,
+      thresholdMs = 5000,
+      release = null,
+      context = ScoutCrashContext(),
+      pid = 100,
+      uptimeMs = { uptime },
+      wallMs = { wall },
+      // No JS thread found: the main thread was read instead.
+      captureStack = { mapOf("threads_json" to "[{\"name\":\"main\"}]", "stack_thread" to "main") },
+    ) { sent += it }
+    r.onEvent(ScoutAnrMonitor.Detected("js", 5000, uptime - 5000))
+    assertEquals("main", st.takePending(999).single().getString("anr.stack_thread"))
+    r.onEvent(ScoutAnrMonitor.Ended("js", 6000, ScoutAnrMonitor.DURATION_HANG_END, uptime + 1000))
+    assertEquals("main", sent.single()["stackThread"])
   }
 
   @Test

@@ -238,6 +238,10 @@ extension ScoutCrashModule {
         ]
         if let stack = pending.stacks.removeValue(forKey: end.source), !stack.isEmpty {
           payload["mainThreadStack"] = stack
+          // Only the main thread is read here, for a JS hang too (one with
+          // the main thread stuck also stops the JS heartbeat, which is
+          // driven from main): `anr.stack_thread` says so.
+          payload["stackThread"] = "main"
         }
         self.sendEvent(event, payload)
       })

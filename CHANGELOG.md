@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report holding such a record gives it back as the exit record, before the
   crash reader runs, so the kill is still sent. A hang reported as `ongoing`
   that ends later updates its saved report to its real length (`hang_end`).
+  The 30 minutes count from when the hang began, even when a freeze of the
+  whole process was left out of its length (which moves the span's start).
 - ANR spans carry `crash.type` = `anr`, `error.message` and `anr.source` =
   `watchdog`, as the native Android and iOS SDKs send them, so they get a
   crash-group title and show up in `scout rum crashes --kind anr`.
@@ -59,6 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `anr.js_also_unresponsive` = `"true"` on a main-thread ANR whose JS
   heartbeat had already stopped before the main thread did; the JS thread's
   stack is then in `anr.threads_json` too.
+- `anr.stack_thread`: whose stack `anr.threads_json` / `anr.main_thread_stack`
+  hold, `main` or `js`. On Android a JS-thread hang reads the JS thread and
+  says `main` when it fell back to the main thread because the JS thread
+  could not be found. On iOS the watchdog reads only the main thread, so it
+  is `main` for JS-thread hangs too.
 
 ### Changed
 
@@ -126,8 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `anr.threads_json` holding the main thread alone. A JS-thread hang
   (`anr.source_thread` = `js`) carries the JS thread alone in
   `anr.threads_json` and no `anr.main_thread_stack`; if the JS thread cannot be
-  found it falls back to the main thread. `anr.thread_count` is no longer
-  sent. When the OS kills the app for an ANR, the full thread dump still
+  found it falls back to the main thread. A stack cut at 64 frames ends with
+  a `...` entry in `anr.threads_json` too, as in `anr.main_thread_stack` and
+  the Scout Android SDK. `anr.thread_count` is no longer sent. When the OS kills the app for an ANR, the full thread dump still
   arrives on the next launch as `crash.tombstone` on the ApplicationExitInfo
   ANR record (Android 11+).
 

@@ -59,7 +59,7 @@ internal class ScoutAnrReportStore(
     if (!SAFE_ID.matches(id)) return
     val report = read(file(id))
     if (report != null && couldBeKilledFor(report)) {
-      remember(id, report.optInt(PID, -1), report.optLong(HANG_START_MS, 0L), report.optLong(HANG_END_MS, 0L))
+      remember(id, report.optInt(PID, -1), matchStart(report), report.optLong(HANG_END_MS, 0L))
     }
     discard(id)
   }
@@ -236,9 +236,9 @@ internal class ScoutAnrReportStore(
     for (f in files) {
       val report = read(f) ?: continue
       if (!couldBeKilledFor(report)) continue
-      val start = report.optLong(HANG_START_MS, 0L)
+      val start = matchStart(report)
       if (!matches(report.optInt(PID, -1), start, report.optLong(HANG_END_MS, 0L))) continue
-      if (best == null || start > best.second.optLong(HANG_START_MS, 0L)) best = f to report
+      if (best == null || start > matchStart(best.second)) best = f to report
     }
     best?.let { (f, report) ->
       if (!tombstone.isNullOrEmpty()) report.put(TOMBSTONE, tombstone)
@@ -270,6 +270,15 @@ internal class ScoutAnrReportStore(
       ScoutAnrMonitor.SOURCE_MAIN &&
       (report.optString(ScoutAnrReporter.DURATION_SOURCE) != ScoutAnrMonitor.DURATION_HANG_END ||
         report.optBoolean(REPORTED_ONGOING, false))
+
+  /**
+   * When the hang began, for matching an OS kill to it. `anr.hang_start_ms`
+   * is the span's start, `end - length`, and moves later when a freeze is
+   * left out of the length; this one stays where detection put it. A report
+   * saved before it existed falls back to the span's start.
+   */
+  private fun matchStart(report: JSONObject): Long =
+    report.optLong(MATCH_START_MS, 0L).takeIf { it > 0 } ?: report.optLong(HANG_START_MS, 0L)
 
   private fun remember(id: String, pid: Int, hangStart: Long, hangEnd: Long) {
     if (pid < 0 || hangStart <= 0) return
@@ -328,6 +337,8 @@ internal class ScoutAnrReportStore(
     /** Sent as `ongoing` before its hang ended; internal, never on the span. */
     const val REPORTED_ONGOING = "scout.reported_ongoing"
     const val WRITTEN_AT = "scout.written_at"
+    /** When the hang began, as detected; internal, never on the span. */
+    const val MATCH_START_MS = "scout.hang_start_ms"
     const val MAX_ATTEMPTS = 3
     const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
     const val MAX_REPORTS = 20

@@ -79,8 +79,11 @@ internal class ScoutAnrReporter(
       put(RECOVERED, "false")
       if (e.jsAlsoUnresponsive) put(JS_ALSO_UNRESPONSIVE, "true")
       put(HANG_START_MS, hangStartWall)
+      // Never moved: the OS's kill is matched from when the hang began.
+      put(ScoutAnrReportStore.MATCH_START_MS, hangStartWall)
       // Read by the JS side's disabled-period check, like a crash report's.
       put(CRASH_TIMESTAMP, hangStartWall.toString())
+      dump[STACK_THREAD_KEY]?.let { put(STACK_THREAD, it) }
       dump[MAIN_STACK_KEY]?.let { put(MAIN_THREAD_STACK, it) }
       dump[THREADS_KEY]?.let { put(THREADS_JSON, it) }
       context.breadcrumbs.takeIf { it.isNotBlank() }?.let { put(BREADCRUMBS, it) }
@@ -130,6 +133,7 @@ internal class ScoutAnrReporter(
     if (o.jsAlsoUnresponsive) payload["jsAlsoUnresponsive"] = true
     payload["hangStartEpochMs"] = startWall
     payload["hangEndEpochMs"] = endWall
+    o.dump[STACK_THREAD_KEY]?.let { payload["stackThread"] = it }
     o.dump[MAIN_STACK_KEY]?.let { payload["mainThreadStack"] = it }
     o.dump[THREADS_KEY]?.let { payload["threadsJson"] = it }
     send(payload)
@@ -156,10 +160,12 @@ internal class ScoutAnrReporter(
     const val JS_ALSO_UNRESPONSIVE = "anr.js_also_unresponsive"
     const val MAIN_THREAD_STACK = "anr.main_thread_stack"
     const val THREADS_JSON = "anr.threads_json"
+    const val STACK_THREAD = "anr.stack_thread"
     const val BREADCRUMBS = "breadcrumbs"
     const val CRASH_TIMESTAMP = "crash.timestamp"
     private const val MAIN_STACK_KEY = "main_thread_stack"
     private const val THREADS_KEY = "threads_json"
+    private const val STACK_THREAD_KEY = "stack_thread"
 
     /**
      * [main]'s `threads_json` with the JS thread's entries added; null when
