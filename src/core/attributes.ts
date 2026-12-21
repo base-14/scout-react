@@ -188,9 +188,9 @@ export const ATTR = {
   ANR_MAIN_THREAD_STACK: 'anr.main_thread_stack',
   ANR_THREADS_JSON: 'anr.threads_json',
   ANR_THREAD_COUNT: 'anr.thread_count',
-  /** Whose stack `anr.threads_json` / `anr.main_thread_stack` hold: `main` or
-   *  `js`. A JS-thread hang reads the JS thread's stack on Android and says
-   *  `main` when that thread could not be found (or, on iOS, always). */
+  /** Android: whose stack `anr.threads_json` / `anr.main_thread_stack` hold,
+   *  `main` or `js`. A JS-thread hang reads the JS thread's stack and says
+   *  `main` when that thread could not be found. */
   ANR_STACK_THREAD: 'anr.stack_thread',
   /** What detected the hang: `watchdog` (in-process) or `metric_kit` (iOS), as
    *  the other Scout SDKs send it. Android ANRs also carry `anr.source_thread`. */

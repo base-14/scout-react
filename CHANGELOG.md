@@ -61,11 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `anr.js_also_unresponsive` = `"true"` on a main-thread ANR whose JS
   heartbeat had already stopped before the main thread did; the JS thread's
   stack is then in `anr.threads_json` too.
-- `anr.stack_thread`: whose stack `anr.threads_json` / `anr.main_thread_stack`
-  hold, `main` or `js`. On Android a JS-thread hang reads the JS thread and
-  says `main` when it fell back to the main thread because the JS thread
-  could not be found. On iOS the watchdog reads only the main thread, so it
-  is `main` for JS-thread hangs too.
+- `anr.stack_thread` (Android): whose stack `anr.threads_json` /
+  `anr.main_thread_stack` hold, `main` or `js`. A JS-thread hang reads the JS
+  thread and says `main` when it fell back to the main thread because the JS
+  thread could not be found.
 
 ### Changed
 

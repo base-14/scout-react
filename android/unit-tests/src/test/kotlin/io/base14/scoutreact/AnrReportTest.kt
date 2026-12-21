@@ -353,6 +353,17 @@ class AnrReportTest {
   }
 
   @Test
+  fun `a main stack read without a thread label is labelled main`() {
+    val st = store()
+    val sent = mutableListOf<Map<String, Any>>()
+    val r = reporter(st, sent)
+    r.onEvent(ScoutAnrMonitor.Detected("main", 5000, uptime - 5000))
+    assertEquals("main", st.takePending(999).single().getString("anr.stack_thread"))
+    r.onEvent(ScoutAnrMonitor.Ended("main", 6000, ScoutAnrMonitor.DURATION_HANG_END, uptime + 1000))
+    assertEquals("main", sent.single()["stackThread"])
+  }
+
+  @Test
   fun `the crash reader clears only what it read, not a record handed back meanwhile`() {
     val pendingDir = File(tmp.root, "pending").apply { mkdirs() }
     File(pendingDir, "java_1.json").writeText("{\"crash.type\":\"uncaught_exception\"}")

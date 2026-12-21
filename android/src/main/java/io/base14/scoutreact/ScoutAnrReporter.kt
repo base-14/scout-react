@@ -63,6 +63,10 @@ internal class ScoutAnrReporter(
       val merged = mergeThreads(dump[THREADS_KEY] as? String, jsThreads)
       if (merged != null) dump[THREADS_KEY] = merged
     }
+    // A main stack with no label is the main thread's.
+    if (STACK_THREAD_KEY !in dump && MAIN_STACK_KEY in dump) {
+      dump[STACK_THREAD_KEY] = ScoutThreadDump.STACK_THREAD_MAIN
+    }
     val hangStartWall = toWall(e.hangStartMs)
     val o = Open(UUID.randomUUID().toString(), e.detectionMs, e.jsAlsoUnresponsive, dump)
     open[e.source] = o
