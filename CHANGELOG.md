@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Android: the ANR watchdog no longer crashes the app it is watching.** When
+  it detected a hang it read every thread's stack (`Thread.getAllStackTraces()`),
+  which makes ART suspend every thread. If one did not suspend in time (seen
+  with ART's own Profile Saver thread on an Android 10 emulator), ART aborted
+  the process with "Thread suspension timed out". The watchdog now reads one
+  thread's stack. A main-thread hang carries `anr.main_thread_stack` and an
+  `anr.threads_json` holding the main thread alone. A JS-thread hang
+  (`anr.source_thread` = `js`) carries the JS thread alone in
+  `anr.threads_json` and no `anr.main_thread_stack`; if the JS thread cannot be
+  found it falls back to the main thread. `anr.thread_count` is no longer
+  sent. When the OS kills the app for an ANR, the full thread dump still
+  arrives on the next launch as `crash.tombstone` on the ApplicationExitInfo
+  ANR record (Android 11+).
+
 ## [0.1.29] - 2026-12-16
 
 ### Upgrading
