@@ -29,6 +29,8 @@ export interface AnrPayload {
   mainThreadStack?: string;
   threadsJson?: string;
   threadCount?: number;
+  /** Whose stack was read: `main` or `js`. */
+  stackThread?: string;
   reportId?: string;
   detectionMs?: number;
   durationSource?: string;
@@ -182,6 +184,9 @@ export async function installNativeAnrDetector(
     }
     if (typeof payload?.threadsJson === 'string' && payload.threadsJson.length > 0) {
       attrs[ATTR.ANR_THREADS_JSON] = payload.threadsJson;
+    }
+    if (payload?.stackThread === 'main' || payload?.stackThread === 'js') {
+      attrs[ATTR.ANR_STACK_THREAD] = payload.stackThread;
     }
     if (typeof payload?.threadCount === 'number' && payload.threadCount > 0) {
       attrs[ATTR.ANR_THREAD_COUNT] = payload.threadCount;

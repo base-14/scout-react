@@ -6,7 +6,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * Payload of the ANR watchdog's thread dump (B14-3769). The watchdog reads one
@@ -14,6 +16,8 @@ import org.junit.Test
  * `threads_json` array in the shape it parses.
  */
 class ThreadDumpTest {
+  @get:Rule val tmp = TemporaryFolder()
+
   private fun frames(n: Int) = Array(n) { i ->
     StackTraceElement("com.example.Foo", "bar$i", "Foo.java", i + 1)
   }
@@ -55,7 +59,25 @@ class ThreadDumpTest {
     assertEquals(max, stack.lines().count { it.startsWith("com.example") })
     assertTrue(stack.endsWith("..."))
     val t = JSONArray(out["threads_json"] as String).getJSONObject(0)
-    assertEquals(max, t.getJSONArray("frames").length())
+    val jsonFrames = t.getJSONArray("frames")
+    // A trailing "..." says the stack was cut, as scout-kmp sends it.
+    assertEquals(max + 1, jsonFrames.length())
+    assertEquals("...", jsonFrames.getString(max))
+  }
+
+  @Test
+  fun `a stack at the cap is not marked as cut`() {
+    val max = ScoutThreadDump.MAX_FRAMES_PER_THREAD
+    val out = ScoutThreadDump.build(mainThread, frames(max))
+    assertFalse((out["main_thread_stack"] as String).endsWith("..."))
+    val jsonFrames = JSONArray(out["threads_json"] as String).getJSONObject(0).getJSONArray("frames")
+    assertEquals(max, jsonFrames.length())
+  }
+
+  @Test
+  fun `says which thread's stack was read`() {
+    assertEquals("main", ScoutThreadDump.build(mainThread, frames(1))["stack_thread"])
+    assertEquals("js", ScoutThreadDump.buildJs(Thread({}, "mqt_v_js"), frames(1))["stack_thread"])
   }
 
   @Test
@@ -94,19 +116,30 @@ class ThreadDumpTest {
     // suspend timeout aborts the process (B14-3769).
     val root = File("../src/main/java")
     assertTrue("missing ${root.absolutePath}", root.isDirectory)
-    val sources = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-    assertTrue("no .kt files scanned", sources.isNotEmpty())
-    val offenders = sources
-      .filter { f ->
-        f.readLines().any { line ->
-          // Skip comments (// and KDoc/block lines) that explain the rule.
-          val trimmed = line.trimStart()
-          val isComment = trimmed.startsWith("*") || trimmed.startsWith("/*")
-          !isComment && "getAllStackTraces" in line.substringBefore("//")
-        }
-      }
-      .map { it.name }
-      .toList()
-    assertEquals(emptyList<String>(), offenders)
+    assertTrue("no .kt files scanned", sources(root).any { it.extension == "kt" })
+    assertEquals(emptyList<String>(), offenders(root))
   }
+
+  @Test
+  fun `the source check covers Java files too`() {
+    val root = tmp.newFolder("src")
+    File(root, "Ok.kt").writeText("// getAllStackTraces() is never called\nval x = 1\n")
+    File(root, "Bad.java").writeText("class Bad { Object m() { return Thread.getAllStackTraces(); } }\n")
+    assertEquals(listOf("Bad.java"), offenders(root))
+  }
+
+  private fun sources(root: File) =
+    root.walkTopDown().filter { it.isFile && it.extension in setOf("kt", "java") }.toList()
+
+  private fun offenders(root: File) = sources(root)
+    .filter { f ->
+      f.readLines().any { line ->
+        // Skip comments (// and KDoc/block lines) that explain the rule.
+        val trimmed = line.trimStart()
+        val isComment = trimmed.startsWith("*") || trimmed.startsWith("/*")
+        !isComment && "getAllStackTraces" in line.substringBefore("//")
+      }
+    }
+    .map { it.name }
+    .sorted()
 }

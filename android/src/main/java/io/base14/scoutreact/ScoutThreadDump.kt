@@ -11,6 +11,11 @@ object ScoutThreadDump {
 
   const val MAX_FRAMES_PER_THREAD = 64
 
+  /** `anr.stack_thread`: whose stack the dump holds. A JS-thread hang whose
+   *  JS thread could not be found falls back to main and says so. */
+  const val STACK_THREAD_MAIN = "main"
+  const val STACK_THREAD_JS = "js"
+
   /**
    * React Native's JS thread: `mqt_v_js` under the new architecture
    * (bridgeless `ReactInstance`), `mqt_js` under the old bridge.
@@ -26,13 +31,14 @@ object ScoutThreadDump {
   }
 
   /**
-   * `main_thread_stack` (one `StackTraceElement.toString()` line per frame)
-   * and `threads_json` (a one-entry array of `{name, state, priority, daemon,
+   * `main_thread_stack` (one `StackTraceElement.toString()` line per frame),
+   * `stack_thread` and `threads_json` (a one-entry array of `{name, state, priority, daemon,
    * frames}`, the shape the RUM UI reads). No `thread_count`: the dump holds a
    * single thread, not every live one.
    */
   fun build(thread: Thread, frames: Array<StackTraceElement>): Map<String, Any> {
     val out = HashMap<String, Any>()
+    out["stack_thread"] = STACK_THREAD_MAIN
     out["main_thread_stack"] = formatStack(frames)
     try {
       out["threads_json"] = JSONArray().put(threadJson(thread, frames)).toString()
@@ -49,6 +55,7 @@ object ScoutThreadDump {
    */
   fun buildJs(thread: Thread, frames: Array<StackTraceElement>): Map<String, Any> {
     val out = HashMap<String, Any>()
+    out["stack_thread"] = STACK_THREAD_JS
     try {
       out["threads_json"] = JSONArray().put(threadJson(thread, frames)).toString()
     } catch (_: Throwable) {
@@ -80,6 +87,8 @@ object ScoutThreadDump {
     for (frame in frames.take(MAX_FRAMES_PER_THREAD)) {
       frameArr.put(frame.toString())
     }
+    // Cut short: say so, as main_thread_stack does (and scout-kmp).
+    if (frames.size > MAX_FRAMES_PER_THREAD) frameArr.put("...")
     obj.put("frames", frameArr)
     return obj
   }

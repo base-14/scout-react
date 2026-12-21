@@ -80,6 +80,23 @@ describe('Android ANR spans', () => {
     expect(js!['anr.source_thread']).toBe('js');
   });
 
+  it('says which thread the stack was read from', async () => {
+    const s = await makeScout();
+    const mod = fakeModule();
+    dispose = await installNativeAnrDetector(s, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    // A JS hang whose JS thread could not be found: main was read instead.
+    mod.fire({ durationMs: 7000, source: 'js', stackThread: 'main', threadsJson: '[]' });
+    mod.fire({ durationMs: 7000, source: 'js', stackThread: 'js', threadsJson: '[]' });
+    mod.fire({ durationMs: 7000, source: 'js', stackThread: 'other' });
+    const [fallback, js, other] = anrSpans().map((x) => x.attributes);
+    expect(fallback![ATTR.ANR_STACK_THREAD]).toBe('main');
+    expect(js![ATTR.ANR_STACK_THREAD]).toBe('js');
+    expect(other![ATTR.ANR_STACK_THREAD]).toBeUndefined();
+  });
+
   it('spans the hang from its start to its end and keeps the detection time', async () => {
     const s = await makeScout();
     const mod = fakeModule();
@@ -273,6 +290,25 @@ describe('ANR reports replayed on the next launch', () => {
     expect(attrs['anr.hang_start_ms']).toBeUndefined();
     expect(attrs['crash.pid']).toBeUndefined();
     expect(mod.ackAnrReport).toHaveBeenCalledWith('r-old');
+  });
+
+  it("says which thread its stack is from and keeps the store's own fields off the span", async () => {
+    const s = await makeScout();
+    const mod = fakeModule([
+      saved({
+        'anr.stack_thread': 'main',
+        'scout.reported_ongoing': true,
+        'scout.hang_start_ms': Date.now() - 3_600_000,
+        'scout.sent': true,
+      }),
+    ]);
+    dispose = await installNativeAnrDetector(s, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    const attrs = one(anrSpans()).attributes;
+    expect(attrs[ATTR.ANR_STACK_THREAD]).toBe('main');
+    expect(Object.keys(attrs).filter((k) => k.startsWith('scout.'))).toEqual([]);
   });
 
   it('is replayed before detection starts, so it cannot be mistaken for a live one', async () => {
