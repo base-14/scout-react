@@ -5,6 +5,7 @@ import {
   createOtlpTraceExporter,
   createOtlpMetricExporter,
   createOtlpLogExporter,
+  sendOtlpJsonXhr,
 } from '../core/otlp-exporter';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { trace, metrics } from '@opentelemetry/api';
@@ -189,6 +190,8 @@ export const Scout = {
           url: `${endpoint}/v1/traces`,
           headers,
           timeoutMillis: resolved.exportTimeoutMs,
+          // XHR, not fetch: an export finishes during a main-thread hang.
+          send: sendOtlpJsonXhr,
         }),
         gate,
       ),
@@ -221,6 +224,7 @@ export const Scout = {
           url: `${endpoint}/v1/metrics`,
           headers,
           timeoutMillis: resolved.exportTimeoutMs,
+          send: sendOtlpJsonXhr,
         }),
         gate,
       ),
@@ -252,6 +256,7 @@ export const Scout = {
           url: `${endpoint}/v1/logs`,
           headers,
           timeoutMillis: resolved.exportTimeoutMs,
+          send: sendOtlpJsonXhr,
         }),
         gate,
       ),

@@ -4,6 +4,7 @@ import {
   createOtlpTraceExporter,
   createOtlpLogExporter,
   createOtlpMetricExporter,
+  sendOtlpJsonXhr,
 } from './otlp-exporter';
 import { AggregationTemporality, InstrumentType } from '@opentelemetry/sdk-metrics';
 
@@ -181,5 +182,98 @@ describe('otlp-exporter — at-most-once delivery', () => {
     expect(exporter.selectAggregationTemporality!(InstrumentType.HISTOGRAM)).toBe(
       AggregationTemporality.DELTA,
     );
+  });
+});
+
+/** A stand-in XHR that completes when the test says so, with no timers involved. */
+class FakeXhr {
+  static last: FakeXhr | null = null;
+  method = '';
+  url = '';
+  timeout = 0;
+  headers: Record<string, string> = {};
+  body: unknown = null;
+  status = 0;
+  responseText = '';
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  ontimeout: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  constructor() {
+    FakeXhr.last = this;
+  }
+  open(method: string, url: string) {
+    this.method = method;
+    this.url = url;
+  }
+  setRequestHeader(k: string, v: string) {
+    this.headers[k] = v;
+  }
+  send(body: unknown) {
+    this.body = body;
+  }
+  respond(status: number, text = '') {
+    this.status = status;
+    this.responseText = text;
+    this.onload?.();
+  }
+}
+
+describe('otlp-exporter — XHR transport (React Native)', () => {
+  beforeEach(() => {
+    FakeXhr.last = null;
+    vi.stubGlobal('XMLHttpRequest', FakeXhr);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('POSTs the payload with the headers and the native timeout', async () => {
+    const exporter = createOtlpTraceExporter({
+      ...OPTS,
+      headers: { authorization: 'Bearer t' },
+      send: sendOtlpJsonXhr,
+    });
+    const done = exportOnce(exporter);
+    const xhr = FakeXhr.last!;
+    expect(xhr.method).toBe('POST');
+    expect(xhr.url).toBe(OPTS.url);
+    expect(xhr.timeout).toBe(5000);
+    expect(xhr.headers).toEqual({
+      'content-type': 'application/json',
+      authorization: 'Bearer t',
+    });
+    expect(JSON.parse(String(xhr.body))).toEqual({ kind: 'traces', n: 1 });
+    xhr.respond(200);
+    expect((await done).code).toBe(ExportResultCode.SUCCESS);
+  });
+
+  // React Native's fetch settles from a setTimeout(0), and on Android timers
+  // stop while the main thread is hung: the export must finish without one.
+  it('completes with JS timers stopped', async () => {
+    vi.useFakeTimers();
+    const exporter = createOtlpTraceExporter({ ...OPTS, send: sendOtlpJsonXhr });
+    const done = exportOnce(exporter);
+    FakeXhr.last!.respond(200);
+    expect((await done).code).toBe(ExportResultCode.SUCCESS);
+  });
+
+  it('fails a non-2xx response with its status', async () => {
+    const done = exportOnce(createOtlpTraceExporter({ ...OPTS, send: sendOtlpJsonXhr }));
+    FakeXhr.last!.respond(503, 'busy');
+    const result = await done;
+    expect(result.code).toBe(ExportResultCode.FAILED);
+    expect((result.error as { status?: number }).status).toBe(503);
+    expect(result.error?.message).toContain('busy');
+  });
+
+  it('fails network errors and timeouts with the messages fetch gives', async () => {
+    let done = exportOnce(createOtlpTraceExporter({ ...OPTS, send: sendOtlpJsonXhr }));
+    FakeXhr.last!.onerror!();
+    expect((await done).error?.message).toBe('Network request failed');
+    done = exportOnce(createOtlpTraceExporter({ ...OPTS, send: sendOtlpJsonXhr }));
+    FakeXhr.last!.ontimeout!();
+    expect((await done).error?.message).toBe('Network request timed out');
   });
 });
