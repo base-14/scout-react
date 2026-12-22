@@ -270,6 +270,41 @@ check(
   staleRead.onPoll(nowNs: 1_000_000_000, sleptMs: 50, heartbeatNs: 1_000_000_001) == nil,
   "a heartbeat newer than the clock read is no hang")
 
+// Crash reports wait in the pending directory until JS acknowledges them.
+let pendingDir = URL(fileURLWithPath: NSTemporaryDirectory())
+  .appendingPathComponent("scout-pending-\(UUID().uuidString)", isDirectory: true)
+try? FileManager.default.createDirectory(at: pendingDir, withIntermediateDirectories: true)
+func savePending(_ name: String, _ json: String) {
+  try? json.data(using: .utf8)!.write(to: pendingDir.appendingPathComponent(name))
+}
+func pendingNames() -> [String] {
+  ((try? FileManager.default.contentsOfDirectory(atPath: pendingDir.path)) ?? []).sorted()
+}
+var pendingIds = 0
+func pendingStore() -> ScoutPendingReports {
+  ScoutPendingReports(dir: pendingDir) { pendingIds += 1; return "id-\(pendingIds)" }
+}
+savePending("ks_A.json", "{\"crash.report_id\":\"A\",\"crash.type\":\"kscrash\"}")
+savePending("mxc_1.json", "{\"crash.type\":\"metric_kit_crash\"}")
+savePending("ns_bad.json", "{not json")
+let launch2 = pendingStore()
+let taken2 = launch2.take()
+check(taken2.map { $0["crash.report_id"] as? String } == ["A", "id-1"], "hands out each report with an id, keeping KSCrash's")
+check(!pendingNames().contains("ns_bad.json"), "deletes a report it can't read")
+check(launch2.take().isEmpty, "a process hands each report out once")
+launch2.setReplayContext(id: "id-1", json: "{\"attrs\":{}}")
+// Launch 2 dies before the export is confirmed: launch 3 gets both again.
+let launch3 = pendingStore()
+let taken3 = launch3.take()
+check(taken3.map { $0["crash.report_id"] as? String } == ["A", "id-1"], "a report sent again keeps its id")
+check(taken3.last?["scout.replay_context"] as? String == "{\"attrs\":{}}", "keeps the context of the first send")
+launch3.acknowledge(ids: ["id-1"])
+check(pendingNames() == ["ks_A.json"], "deletes only acknowledged reports")
+savePending("mxh_2.json", "{\"crash.report_id\":\"H\"}")
+launch3.clearTaken()
+check(pendingNames() == ["mxh_2.json"], "a reader that can't acknowledge clears only what it took")
+try? FileManager.default.removeItem(at: pendingDir)
+
 if failures > 0 {
   print("\(failures) failed")
   exit(1)

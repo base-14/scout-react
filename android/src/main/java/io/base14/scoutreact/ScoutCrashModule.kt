@@ -235,12 +235,24 @@ class ScoutCrashModule : Module() {
       }
     }
 
+    // Saved crash reports this process hasn't handed out, each with its
+    // crash.report_id. They stay until JS acknowledges them.
     AsyncFunction("getPendingCrashes") { ->
-      ScoutCrashInstaller.readPendingReports()
+      ScoutCrashInstaller.takePendingReports()
     }
 
     AsyncFunction("clearPendingCrashes") { ->
       ScoutCrashInstaller.clearPendingReports()
+    }
+
+    // The reports' spans are exported (or they were dropped): delete them.
+    AsyncFunction("ackPendingCrashes") { reportIds: List<String> ->
+      ScoutCrashInstaller.acknowledgePendingReports(reportIds)
+    }
+
+    // What a report's first send took from this launch, for a later resend.
+    AsyncFunction("setPendingCrashContext") { reportId: String, json: String ->
+      ScoutCrashInstaller.setPendingReportContext(reportId, json)
     }
 
     AsyncFunction("isInstalled") { ->
@@ -769,18 +781,27 @@ private object ScoutCrashInstaller {
     isInstalled = true
   }
 
-  fun readPendingReports(): List<Map<String, Any?>> =
-    pending?.read()?.map { it.toMap() } ?: emptyList()
+  fun takePendingReports(): List<Map<String, Any?>> =
+    pending?.take()?.map { it.toMap() } ?: emptyList()
 
-  /** Deletes only the reports the last read returned (see [ScoutPendingReports]). */
+  /** Deletes every report the last take handed out: JS without acknowledgements. */
   fun clearPendingReports() {
-    pending?.clear()
+    pending?.clearTaken()
+  }
+
+  fun acknowledgePendingReports(ids: List<String>) {
+    pending?.acknowledge(ids)
+  }
+
+  fun setPendingReportContext(id: String, json: String) {
+    pending?.setReplayContext(id, json)
   }
 
   private fun writeReport(dir: File, thread: Thread, throwable: Throwable) {
     val sw = StringWriter()
     throwable.printStackTrace(PrintWriter(sw))
     val obj = JSONObject().apply {
+      put(ScoutPendingReports.REPORT_ID, UUID.randomUUID().toString())
       put("crash.type", "uncaught_exception")
       put("crash.reason", throwable.message ?: throwable.javaClass.simpleName)
       put("crash.nsexception_name", throwable.javaClass.name)

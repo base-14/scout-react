@@ -326,7 +326,12 @@ export const Scout = {
       }
       if (!crashReaderRan && core.enabled) {
         crashReaderRan = true;
-        void installNativeCrashReader(core);
+        // A report is deleted once its span is exported: one whose launch
+        // dies first is sent again, with the same crash.report_id.
+        void installNativeCrashReader(core, undefined, {
+          flushTraces: () => traceProvider.forceFlush(),
+          ackOnExportFailure: resolved.offlineBuffer.enabled,
+        });
       }
     };
     const stopCrashCapture = () => {
