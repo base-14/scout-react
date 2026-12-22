@@ -435,6 +435,38 @@ class AnrMonitorTest {
     assertEquals(2, s.of<Ended>("main").size)
   }
 
+  @Test
+  fun `a hang open when detection is turned off is followed to its real end`() {
+    val s = Sim()
+    s.run(1000)
+    s.blockMain(12_000)
+    s.run(7000) // detected at ~6s, then the SDK is disabled
+    assertEquals(1, s.of<Detected>("main").size)
+    s.monitor.draining = true
+    s.run(8000)
+    val ended = s.of<Ended>("main").single()
+    assertEquals(ScoutAnrMonitor.DURATION_HANG_END, ended.durationSource)
+    assertEquals(12_000L, ended.durationMs)
+    assertFalse(s.monitor.hasOpenHang())
+  }
+
+  @Test
+  fun `a draining monitor neither reports a hang as ongoing nor opens a new one`() {
+    val s = Sim()
+    s.run(1000)
+    s.blockMain(22_000)
+    s.run(7000)
+    s.monitor.draining = true
+    s.run(20_000)
+    val ended = s.of<Ended>("main").single()
+    assertEquals("not sent as ongoing first", ScoutAnrMonitor.DURATION_HANG_END, ended.durationSource)
+    assertEquals(22_000L, ended.durationMs)
+    s.blockMain(8000)
+    s.run(10_000)
+    assertEquals(1, s.of<Detected>("main").size)
+    assertFalse(s.monitor.hasOpenHang())
+  }
+
   companion object {
     const val POLL = 100L
     const val JS_INTERVAL = 1000L

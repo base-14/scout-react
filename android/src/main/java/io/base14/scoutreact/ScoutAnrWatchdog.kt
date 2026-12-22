@@ -19,6 +19,7 @@ class ScoutAnrWatchdog internal constructor(
   @Volatile private var lastMainHeartbeatMs = 0L
   @Volatile private var lastJsHeartbeatMs = 0L
   @Volatile private var jsPaused = false
+  @Volatile private var drainUntilMs = 0L
   private val mainHandler = Handler(Looper.getMainLooper())
 
   fun start() {
@@ -35,6 +36,10 @@ class ScoutAnrWatchdog internal constructor(
       var pendingMainHeartbeat = false
       var cycle = 0L
       while (running) {
+        if (drainUntilMs > 0L) {
+          monitor.draining = true
+          if (!monitor.hasOpenHang() || SystemClock.uptimeMillis() > drainUntilMs) break
+        }
         if (!pendingMainHeartbeat) {
           pendingMainHeartbeat = true
           mainHandler.post {
@@ -99,6 +104,18 @@ class ScoutAnrWatchdog internal constructor(
     watchdogThread = null
   }
 
+  /**
+   * Stops once no hang is open. Called from JS (the SDK was disabled
+   * mid-hang): a main hang open now is followed until the thread answers, so
+   * its saved report, replayed on a later launch, has its real length and
+   * says it recovered. JS just ran, so a JS hang open now has ended.
+   */
+  fun stopAfterOpenHangs() {
+    Log.i(TAG, "stop after open hangs")
+    lastJsHeartbeatMs = SystemClock.uptimeMillis()
+    drainUntilMs = SystemClock.uptimeMillis() + MAX_DRAIN_MS
+  }
+
   private fun fireSafe(event: ScoutAnrMonitor.Event) {
     try {
       onEvent(event)
@@ -112,5 +129,7 @@ class ScoutAnrWatchdog internal constructor(
     private const val POLL_INTERVAL_MS = 100L
     /** 50 cycles × 100ms = one heartbeat log every 5s, as before. */
     private const val LOG_EVERY_N_CYCLES = 50L
+    /** How long a stopped watchdog may wait for an open hang to end. */
+    private const val MAX_DRAIN_MS = 10L * 60 * 1000
   }
 }

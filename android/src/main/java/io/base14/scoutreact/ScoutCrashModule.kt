@@ -132,8 +132,10 @@ class ScoutCrashModule : Module() {
       if (ctx != null) anrStore()?.clear(File(ctx.filesDir, "scout-crash/pending"))
     }
 
+    // JS turned detection off (the SDK was disabled): a hang open now is
+    // still followed to its end, so its saved report has its real length.
     AsyncFunction("stopAnrDetection") { ->
-      anrWatchdog?.stop()
+      anrWatchdog?.stopAfterOpenHangs()
       anrWatchdog = null
     }
 

@@ -113,6 +113,16 @@ internal class ScoutAnrMonitor(
   fun inHang(source: String): Boolean = state(source).detector.inHang
 
   /**
+   * Detection was turned off: no new hang is opened and none is reported
+   * while still going, but one already open is followed to its end, so its
+   * saved report gets its real length instead of the "process ended" default.
+   */
+  var draining = false
+
+  /** True while either thread is in a detected, unrecovered hang. */
+  fun hasOpenHang(): Boolean = main.detector.inHang || js.detector.inHang
+
+  /**
    * One poll. [nowMs], [mainHeartbeatMs] and [jsHeartbeatMs] share one
    * monotonic clock; [sleptMs] is how long the watchdog's sleep actually took.
    * [jsPaused]: the JS thread is not to be judged now.
@@ -221,7 +231,7 @@ internal class ScoutAnrMonitor(
     // In the grace window after a stall a new hang is not opened, but an open
     // one can still end.
     val inGrace = nowMs < t.graceUntilMs
-    if (!wasInHang && inGrace) return
+    if (!wasInHang && (inGrace || draining)) return
     if (t.detector.onSample(elapsed)) {
       t.hangStartMs = heartbeatMs
       t.hangMainBlockedAtStart = mainBlockedAtStart
@@ -251,7 +261,7 @@ internal class ScoutAnrMonitor(
     }
     if (t.reported) return
     t.durationMs = maxOf(t.durationMs, elapsed)
-    if (t.reportsWhileHung && t.durationMs - t.detectionMs >= REPORT_AFTER_MS) {
+    if (t.reportsWhileHung && !draining && t.durationMs - t.detectionMs >= REPORT_AFTER_MS) {
       t.reported = true
       events += Ended(t.source, t.durationMs, DURATION_ONGOING, nowMs)
       return
