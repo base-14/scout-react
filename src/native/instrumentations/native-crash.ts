@@ -216,7 +216,15 @@ export async function installNativeCrashReader(
     // the current in-memory trail belongs to the session that just started.
     const orphanedCrumbs = scout.breadcrumbsManager.orphaned();
     const orphanedJson = scout.breadcrumbsManager.serializeOrphaned();
-    const drainProvenance = await collectDrainProvenance();
+    // Independent reads: together, not one after another. On a busy startup
+    // each storage round trip can take seconds.
+    const [drainProvenance, recentInProcess, loadedAndroid, seenExitRecords] =
+      await Promise.all([
+        collectDrainProvenance(),
+        loadRecentInProcessCrashes(scout.platformAdapter),
+        loadRecentAndroidCrashes(scout.platformAdapter),
+        loadSeenExitRecords(scout.platformAdapter),
+      ]);
     // A report an earlier launch already sent (and died before its export
     // was confirmed) goes out again as it went then: its context is saved
     // with it, and the duplicate matching below already ran for it.
@@ -232,7 +240,6 @@ export async function installNativeCrashReader(
     // still report again, possibly launches later. Recorded before the
     // disabled-period check on purpose: a crash dropped because RUM was off
     // still has a MetricKit copy that must be dropped too.
-    const recentInProcess = await loadRecentInProcessCrashes(scout.platformAdapter);
     for (const report of reports) {
       const crash = isInProcessCrash(report) ? asInProcessCrash(report) : null;
       if (crash) recentInProcess.push(crash);
@@ -246,12 +253,11 @@ export async function installNativeCrashReader(
     // later launch, and also before the disabled-period check: the OS copy of
     // a crash dropped because RUM was off is dropped too.
     const recentAndroid: Array<AndroidCrash & { report?: Record<string, unknown> }> =
-      await loadRecentAndroidCrashes(scout.platformAdapter);
+      loadedAndroid;
     for (const report of reports) {
       const crash = asAndroidCrash(report);
       if (crash) recentAndroid.push({ ...crash, report });
     }
-    const seenExitRecords = await loadSeenExitRecords(scout.platformAdapter);
     for (const exit of findExitInfoDuplicates(
       recentAndroid,
       seenExitRecords,
@@ -465,8 +471,10 @@ export async function installNativeCrashReader(
         : null;
     // Save before deleting: if anything above throws, the reports stay pending
     // and the next drain records them again.
-    await saveRecentInProcessCrashes(scout.platformAdapter, recentInProcess);
-    await saveAndroidState(scout.platformAdapter, recentAndroid, seenExitRecords);
+    await Promise.all([
+      saveRecentInProcessCrashes(scout.platformAdapter, recentInProcess),
+      saveAndroidState(scout.platformAdapter, recentAndroid, seenExitRecords),
+    ]);
     const ack = native.ackPendingCrashes?.bind(native);
     if (!ack) {
       // An older native module: it can only delete everything it handed out.
