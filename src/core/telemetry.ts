@@ -70,15 +70,20 @@ export function emitScoutConfigLog(scout: Scout): void {
   attrs['scout.config.third_party_resources'] = String(
     cfg['thirdPartyResources'] ?? 'sanitized',
   );
-  attrs['scout.config.track_long_task'] = !!cfg['enableLongTaskDetection'];
+  // What is in effect, not the flag: React Native ignores
+  // enableLongTaskDetection and reports long tasks from frame metrics.
+  const longTasks =
+    scout.platformAdapter?.name === 'react-native'
+      ? !!cfg['enableFrameMetrics']
+      : !!cfg['enableLongTaskDetection'];
+  attrs['scout.config.track_long_task'] = longTasks;
   attrs['scout.config.track_user_interactions'] = !!cfg['enableAutoTapTracking'];
   attrs['scout.config.track_frustrations'] = !!cfg['enableAutoTapTracking'];
   attrs['scout.config.track_views_manually'] = false;
   attrs['scout.config.track_errors'] = !!cfg['enableErrorTracking'];
   attrs['scout.config.track_native_errors'] = !!cfg['enableErrorTracking'];
-  attrs['scout.config.track_native_long_tasks'] = !!cfg['enableLongTaskDetection'];
-  attrs['scout.config.track_cross_platform_long_tasks'] =
-    !!cfg['enableLongTaskDetection'];
+  attrs['scout.config.track_native_long_tasks'] = longTasks;
+  attrs['scout.config.track_cross_platform_long_tasks'] = longTasks;
   attrs['scout.config.track_network_requests'] = !!cfg['enableNetworkTracking'];
   attrs['scout.config.track_background_events'] = !!cfg['enableLifecycleTracking'];
   attrs['scout.config.track_anonymous_user'] = true;
