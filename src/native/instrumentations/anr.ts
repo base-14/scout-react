@@ -308,6 +308,9 @@ function emitReplayedAnr(scout: Scout, report: Record<string, unknown>): void {
   const common = scout.commonAttributes();
   // Saved by an earlier launch, which may have run another OTA update.
   delete common[ATTR.SCOUT_OTA_ID];
+  // The screen this launch is on is not the hang's: only the saved trail's
+  // (in attrs above) is sent.
+  delete common[ATTR.SCREEN_NAME];
   const sessionId = report['crash.previous_session_id'];
   const sessionStart = report['crash.session_started_at'];
   if (typeof sessionId === 'string' && sessionId) common[ATTR.SESSION_ID] = sessionId;

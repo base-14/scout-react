@@ -292,6 +292,22 @@ describe('ANR reports replayed on the next launch', () => {
     expect(mod.ackAnrReport).toHaveBeenCalledWith('r-old');
   });
 
+  it("keeps the hang's screen, not the one this launch is on", async () => {
+    const s = await makeScout();
+    s.setCurrentScreen('Settings');
+    const mod = fakeModule([
+      saved(),
+      saved({ 'anr.report_id': 'r-no-trail', breadcrumbs: undefined }),
+    ]);
+    dispose = await installNativeAnrDetector(s, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    const [withTrail, withoutTrail] = anrSpans().map((x) => x.attributes);
+    expect(withTrail![ATTR.SCREEN_NAME]).toBe('Pokedex');
+    expect(withoutTrail![ATTR.SCREEN_NAME]).toBeUndefined();
+  });
+
   it("says which thread its stack is from and keeps the store's own fields off the span", async () => {
     const s = await makeScout();
     const mod = fakeModule([
