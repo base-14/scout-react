@@ -103,4 +103,11 @@ class ExitInfoFilterTest {
     // crash.source so crash.type can carry the real reason.
     assertEquals("exit_info", ScoutExitInfoClassifier.SOURCE)
   }
+
+  @Test
+  fun `the first watermark skips the OS history but not the first death after a fresh install`() {
+    assertEquals(5_000L, ScoutExitInfoClassifier.initialWatermark(newestRecordMs = 5_000L, processStartMs = 9_000L))
+    // No records at all: deaths after this process started are reported.
+    assertEquals(9_000L, ScoutExitInfoClassifier.initialWatermark(newestRecordMs = 0L, processStartMs = 9_000L))
+  }
 }

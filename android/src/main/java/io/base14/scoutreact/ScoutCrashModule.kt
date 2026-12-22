@@ -537,12 +537,13 @@ private object ScoutExitInfoCollector {
     // SDK that kept none): the OS history predates this SDK. Nothing in it
     // can be attributed to a session we know about, and dumping up to 50 old
     // deaths into the session that just started made it look crashed. Record
-    // the watermark and report nothing.
+    // the watermark and report nothing (see initialWatermark).
     if (lastTs == 0L) {
       val newestSeen = infos.maxOfOrNull { it.timestamp } ?: 0L
-      if (newestSeen > 0L) {
-        prefs.edit().putLong(KEY_LAST_TIMESTAMP, newestSeen).apply()
-      }
+      val startMs = System.currentTimeMillis() - SystemClock.uptimeMillis() +
+        Process.getStartUptimeMillis()
+      val mark = ScoutExitInfoClassifier.initialWatermark(newestSeen, startMs)
+      if (mark > 0L) prefs.edit().putLong(KEY_LAST_TIMESTAMP, mark).apply()
       return
     }
     var newest = lastTs
