@@ -141,6 +141,15 @@ class ScoutCrashModule : Module() {
       anrStore()?.setSent(reportId, sent)
     }
 
+    // The session and user a replay took from this launch, saved so a later
+    // launch that sends it again sends the same.
+    AsyncFunction("setAnrReportFields") { reportId: String, json: String ->
+      val obj = try { JSONObject(json) } catch (_: Throwable) { return@AsyncFunction }
+      val fields = HashMap<String, Any>()
+      for (k in obj.keys()) fields[k] = obj.optString(k)
+      anrStore()?.update(reportId, fields)
+    }
+
     // ANR detection is off: reports saved earlier will never be sent.
     AsyncFunction("clearAnrReports") { ->
       val ctx = appContext.reactContext

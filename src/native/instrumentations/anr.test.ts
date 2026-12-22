@@ -29,9 +29,13 @@ function fakeModule(pending: Report[] = []) {
     startAnrDetection: vi.fn(async () => {}),
     stopAnrDetection: vi.fn(async () => {}),
     notifyJsAlive: vi.fn(async () => {}),
-    getPendingAnrReports: vi.fn(async () => [...stored]),
+    getPendingAnrReports: vi.fn(async () => stored.map((r) => ({ ...r }))),
     ackAnrReport: vi.fn(async (_id: string) => {}),
     setAnrReportSent: vi.fn(async (_id: string, _sent: boolean) => {}),
+    setAnrReportFields: vi.fn(async (id: string, json: string) => {
+      const r = stored.find((x) => x['anr.report_id'] === id);
+      if (r) Object.assign(r, JSON.parse(json));
+    }),
     addListener: vi.fn((_event: string, cb: (p: AnrPayload) => void) => {
       listener = cb;
       return { remove: () => (listener = null) };
@@ -416,6 +420,40 @@ describe('ANR reports replayed on the next launch', () => {
     expect(attrs[ATTR.ANR_RECOVERED]).toBe('false');
     expect(attrs['crash.session_source']).toBe('delivery');
     expect(attrs[ATTR.SESSION_ID]).toBe(s.sessionId);
+  });
+
+  it('a report sent again keeps the session and user its first send stood in', async () => {
+    const report = saved({
+      'crash.previous_session_id': undefined,
+      'crash.session_started_at': undefined,
+      'crash.user_context': undefined,
+    });
+    const first = await makeScout();
+    first.setUser('first-user');
+    const mod = fakeModule([report]);
+    dispose = await installNativeAnrDetector(first, 5000, {
+      module: mod,
+      platform: 'android',
+      // The launch dies before the export is confirmed.
+      flushTraces: () => new Promise(() => {}),
+    });
+    const sentFirst = one(anrSpans()).attributes;
+    expect(sentFirst[ATTR.SESSION_ID]).toBe(first.sessionId);
+    expect(sentFirst['crash.session_source']).toBe('delivery');
+    dispose();
+    rec = makeRecorder();
+    const again = await makeScout();
+    again.setUser('second-user');
+    dispose = await installNativeAnrDetector(again, 5000, {
+      module: mod,
+      platform: 'android',
+    });
+    const resent = one(anrSpans()).attributes;
+    expect(resent[ATTR.SESSION_ID]).toBe(sentFirst[ATTR.SESSION_ID]);
+    expect(resent[ATTR.SESSION_START_TIME]).toBe(sentFirst[ATTR.SESSION_START_TIME]);
+    expect(resent['crash.session_source']).toBe('delivery');
+    expect(resent[ATTR.USER_ID]).toBe('first-user');
+    expect(resent[ATTR.SESSION_ID]).not.toBe(again.sessionId);
   });
 
   it('passes a possible duplicate through with the same report id', async () => {
