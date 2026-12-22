@@ -33,10 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `anr.possibly_duplicate` = `"true"`: an ANR may then appear twice, but is
   not lost. JS marks a report handed over when it exports the span; a report
   sent while the main thread is still hung (`ongoing`) is marked natively as
-  it is sent, because the export's confirmation only reaches JS once the main
-  thread is free and a kill mid-hang usually comes first. (Calls from JS into
-  the native module do run during a main-thread hang; the confirmation is
-  what waits.)
+  it is sent, in case the app is killed before the export is confirmed.
 - **Android: an ANR the OS kills the app for counts once.** The OS's
   ApplicationExitInfo record of the kill (Android 11+) used to arrive as a
   `native_crash` next to the ANR. When a saved report of the same process
@@ -56,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   crash-group title and show up in `scout rum crashes --kind anr`.
   `anr.source_thread` is still sent. The OS's own ANR record (exit info)
   carries `anr.source` = `exit_info`.
+- `crash.report_id` on every `native_crash` (`exit.report_id` on `app_exit`):
+  the same on every launch that sends a report. NDK and KSCrash reports
+  already had one; JVM crashes, exit-info records and MetricKit reports now
+  get one too, saved with the report.
 - `anr.recovered`: `"true"` when the thread answered again, `"false"` when the
   report went out while it was still hung or the process ended in the hang.
 - `anr.js_also_unresponsive` = `"true"` on a main-thread ANR whose JS
@@ -80,12 +81,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the main thread was blocked.
 - **Android: the ANR watchdog runs only while the SDK is enabled**, like crash
   capture: it starts at the first enabled point, after the session context is
-  pushed, and stops when the SDK is disabled, so nothing is saved while
-  disabled and saved reports wait for an enabled launch. With
-  `enableAnrDetection: false`, saved reports are deleted.
+  pushed, and stops when the SDK is disabled (a hang open then is followed to
+  its end), so nothing new is saved while disabled and saved reports wait for
+  an enabled launch. With `enableAnrDetection: false`, saved reports are
+  deleted.
+- `enableLongTaskDetection` is documented as web-only: React Native ignores
+  it. Docs say how JS-thread stalls are reported there (`enableFrameMetrics`,
+  and on Android the ANR watchdog); iOS has no JS-thread watchdog.
 
 ### Fixed
 
+- **Crash reports are kept until their export is confirmed (Android and
+  iOS).** The next launch deleted a saved crash report (JVM, NDK, exit-info,
+  KSCrash, MetricKit) as soon as it emitted its span, before the export was
+  confirmed. If that launch died first, often within seconds, the crash was
+  lost. A report is now deleted once the export carrying its span succeeds
+  (or right away when it isn't sent: a duplicate, or from a disabled
+  stretch). If the export fails it stays for the next launch, unless the
+  offline buffer holds the spans. A report sent again keeps its
+  `crash.report_id`, and the breadcrumbs, screen, session and user its first
+  send took from the launch before it, so both copies match and the backend
+  can drop one. A process hands each report out once, so a JS reload doesn't
+  send it again.
+- **Android: an ANR reported while the main thread is still hung is no
+  longer sent again on the next launch.** React Native's `fetch` settles its
+  promise from a JS timer, and on Android JS timers run off the main thread's
+  frames. The export of an `ongoing` ANR was therefore confirmed only once
+  the main thread was free. When the app died in the hang first (the user
+  closing the "isn't responding" dialog, the OS killing it), the next launch
+  sent the same report again with `anr.possibly_duplicate` = `"true"`. On
+  React Native the SDK now exports with `XMLHttpRequest`, whose completion
+  needs no timer, so the report is deleted as soon as its export succeeds. A
+  kill while the upload is in flight can still send it twice, with one
+  `anr.report_id`. As for any delivered report, the OS's record of a later
+  kill for that hang is then dropped, so `crash.tombstone` and
+  `anr.killed_by_os` no longer arrive for an ANR already sent as `ongoing`.
+- **Android: the first ANR or crash after a fresh install is matched to its
+  exit record.** With no exit-info history at all (a fresh install) no
+  watermark was saved, so the next launch took the first death for history
+  and dropped its record. An ANR the OS killed the app for then arrived
+  without `anr.killed_by_os` and `crash.tombstone`. The first watermark is now
+  this process's start when the OS has no records.
+- **Replayed ANRs and native crashes carry the screen they happened on.** A
+  report sent on a later launch had `screen.name` overwritten with the screen
+  the delivering launch was on (often its first). It is now the last screen
+  in the report's breadcrumbs (`crash.last_screen` for crashes), and left out
+  when the breadcrumbs name none.
+- **Android: disabling the SDK during a hang no longer mislabels it.**
+  `Scout.setEnabled(false)` stopped the ANR watchdog at once, so a hang open
+  then kept its "process ended" defaults and was sent on a later launch as
+  `anr.recovered` = `"false"`, `anr.duration_source` = `process_exit` even
+  though the app lived. The watchdog now follows a hang that is open when
+  it is stopped to its end (opening no new one), so the saved report has its
+  real length and says it recovered.
 - **Android: the crash reader no longer deletes reports written after it
   read.** Clearing the pending crash reports deleted the whole directory,
   including a crash (or handed-back exit record) written between the read
