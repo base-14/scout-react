@@ -211,6 +211,8 @@ export const ATTR = {
   ANR_RECOVERED: 'anr.recovered',
   /** The OS's ANR thread dump, on an ANR report the OS killed the app for. */
   CRASH_TOMBSTONE: 'crash.tombstone',
+  /** Id of the saved crash report: the same on every launch that sends it. */
+  CRASH_REPORT_ID: 'crash.report_id',
   /** `"true"` on a main-thread hang when the JS thread had not answered for
    *  the threshold either; its stack is then in `anr.threads_json` too. */
   ANR_JS_ALSO_UNRESPONSIVE: 'anr.js_also_unresponsive',

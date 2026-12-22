@@ -25,6 +25,8 @@ import java.util.UUID
 
 class ScoutCrashModule : Module() {
   private var anrWatchdog: ScoutAnrWatchdog? = null
+  /** Stopped from JS, still following a hang open when it was stopped. */
+  private var drainingWatchdog: ScoutAnrWatchdog? = null
 
   /** The host's last pause/resume this module saw; null before the first. */
   @Volatile private var hostResumedSeen: Boolean? = null
@@ -84,6 +86,19 @@ class ScoutCrashModule : Module() {
     AsyncFunction("startAnrDetection") { thresholdMs: Int ->
       android.util.Log.i("ScoutAnrWatchdog", "startAnrDetection JS->native thresholdMs=$thresholdMs")
       if (thresholdMs <= 0) return@AsyncFunction
+      // Turned on again while the last watchdog still follows a hang: it
+      // carries on, so that hang isn't detected a second time.
+      val draining = drainingWatchdog
+      drainingWatchdog = null
+      if (draining != null && draining.thresholdMs == thresholdMs.toLong() &&
+        draining.resumeIfDraining()
+      ) {
+        anrWatchdog?.stop()
+        draining.setJsPaused(!hostResumed())
+        anrWatchdog = draining
+        return@AsyncFunction
+      }
+      draining?.stop()
       anrWatchdog?.stop()
       val reporter = ScoutAnrReporter(
         store = anrStore(),
@@ -126,14 +141,28 @@ class ScoutCrashModule : Module() {
       anrStore()?.setSent(reportId, sent)
     }
 
+    // The session and user a replay took from this launch, saved so a later
+    // launch that sends it again sends the same.
+    AsyncFunction("setAnrReportFields") { reportId: String, json: String ->
+      val obj = try { JSONObject(json) } catch (_: Throwable) { return@AsyncFunction }
+      val fields = HashMap<String, Any>()
+      for (k in obj.keys()) fields[k] = obj.optString(k)
+      anrStore()?.update(reportId, fields)
+    }
+
     // ANR detection is off: reports saved earlier will never be sent.
     AsyncFunction("clearAnrReports") { ->
       val ctx = appContext.reactContext
       if (ctx != null) anrStore()?.clear(File(ctx.filesDir, "scout-crash/pending"))
     }
 
+    // JS turned detection off (the SDK was disabled): a hang open now is
+    // still followed to its end, so its saved report has its real length.
     AsyncFunction("stopAnrDetection") { ->
-      anrWatchdog?.stop()
+      anrWatchdog?.let {
+        it.stopAfterOpenHangs()
+        drainingWatchdog = it
+      }
       anrWatchdog = null
     }
 
@@ -233,12 +262,24 @@ class ScoutCrashModule : Module() {
       }
     }
 
+    // Saved crash reports this process hasn't handed out, each with its
+    // crash.report_id. They stay until JS acknowledges them.
     AsyncFunction("getPendingCrashes") { ->
-      ScoutCrashInstaller.readPendingReports()
+      ScoutCrashInstaller.takePendingReports()
     }
 
     AsyncFunction("clearPendingCrashes") { ->
       ScoutCrashInstaller.clearPendingReports()
+    }
+
+    // The reports' spans are exported (or they were dropped): delete them.
+    AsyncFunction("ackPendingCrashes") { reportIds: List<String> ->
+      ScoutCrashInstaller.acknowledgePendingReports(reportIds)
+    }
+
+    // What a report's first send took from this launch, for a later resend.
+    AsyncFunction("setPendingCrashContext") { reportId: String, json: String ->
+      ScoutCrashInstaller.setPendingReportContext(reportId, json)
     }
 
     AsyncFunction("isInstalled") { ->
@@ -537,12 +578,13 @@ private object ScoutExitInfoCollector {
     // SDK that kept none): the OS history predates this SDK. Nothing in it
     // can be attributed to a session we know about, and dumping up to 50 old
     // deaths into the session that just started made it look crashed. Record
-    // the watermark and report nothing.
+    // the watermark and report nothing (see initialWatermark).
     if (lastTs == 0L) {
       val newestSeen = infos.maxOfOrNull { it.timestamp } ?: 0L
-      if (newestSeen > 0L) {
-        prefs.edit().putLong(KEY_LAST_TIMESTAMP, newestSeen).apply()
-      }
+      val startMs = System.currentTimeMillis() - SystemClock.uptimeMillis() +
+        Process.getStartUptimeMillis()
+      val mark = ScoutExitInfoClassifier.initialWatermark(newestSeen, startMs)
+      if (mark > 0L) prefs.edit().putLong(KEY_LAST_TIMESTAMP, mark).apply()
       return
     }
     var newest = lastTs
@@ -766,18 +808,27 @@ private object ScoutCrashInstaller {
     isInstalled = true
   }
 
-  fun readPendingReports(): List<Map<String, Any?>> =
-    pending?.read()?.map { it.toMap() } ?: emptyList()
+  fun takePendingReports(): List<Map<String, Any?>> =
+    pending?.take()?.map { it.toMap() } ?: emptyList()
 
-  /** Deletes only the reports the last read returned (see [ScoutPendingReports]). */
+  /** Deletes every report the last take handed out: JS without acknowledgements. */
   fun clearPendingReports() {
-    pending?.clear()
+    pending?.clearTaken()
+  }
+
+  fun acknowledgePendingReports(ids: List<String>) {
+    pending?.acknowledge(ids)
+  }
+
+  fun setPendingReportContext(id: String, json: String) {
+    pending?.setReplayContext(id, json)
   }
 
   private fun writeReport(dir: File, thread: Thread, throwable: Throwable) {
     val sw = StringWriter()
     throwable.printStackTrace(PrintWriter(sw))
     val obj = JSONObject().apply {
+      put(ScoutPendingReports.REPORT_ID, UUID.randomUUID().toString())
       put("crash.type", "uncaught_exception")
       put("crash.reason", throwable.message ?: throwable.javaClass.simpleName)
       put("crash.nsexception_name", throwable.javaClass.name)

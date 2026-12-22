@@ -59,12 +59,24 @@ public class ScoutCrashModule: Module {
       }
     }
 
+    // Saved crash reports this process hasn't handed out, each with its
+    // crash.report_id. They stay until JS acknowledges them.
     AsyncFunction("getPendingCrashes") { () -> [[String: Any]] in
-      return ScoutCrashInstaller.readPendingReports()
+      return ScoutCrashInstaller.pendingReports?.take() ?? []
     }
 
     AsyncFunction("clearPendingCrashes") { () -> Void in
-      ScoutCrashInstaller.clearPendingReports()
+      ScoutCrashInstaller.pendingReports?.clearTaken()
+    }
+
+    // The reports' spans are exported (or they were dropped): delete them.
+    AsyncFunction("ackPendingCrashes") { (reportIds: [String]) -> Void in
+      ScoutCrashInstaller.pendingReports?.acknowledge(ids: reportIds)
+    }
+
+    // What a report's first send took from this launch, for a later resend.
+    AsyncFunction("setPendingCrashContext") { (reportId: String, json: String) -> Void in
+      ScoutCrashInstaller.pendingReports?.setReplayContext(id: reportId, json: json)
     }
 
     AsyncFunction("isInstalled") { () -> Bool in
@@ -407,36 +419,13 @@ private final class ScoutCrashInstaller {
     }
   }
 
-  static func readPendingReports() -> [[String: Any]] {
-    guard let dir = crashDir() else { return [] }
-    let fm = FileManager.default
-    guard let files = try? fm.contentsOfDirectory(atPath: dir.path) else { return [] }
-    let jsonFiles = files.filter { $0.hasSuffix(".json") }.sorted()
-    var out: [[String: Any]] = []
-    for name in jsonFiles {
-      let url = dir.appendingPathComponent(name)
-      guard let data = try? Data(contentsOf: url),
-            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-      else { continue }
-      out.append(obj)
-    }
-    return out
-  }
-
-  static func clearPendingReports() {
-    guard let dir = crashDir() else { return }
-    let fm = FileManager.default
-    guard let files = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
-    for name in files {
-      try? fm.removeItem(at: dir.appendingPathComponent(name))
-    }
-  }
-
-  
+  /// One per process: it remembers which reports it already handed out.
+  static let pendingReports: ScoutPendingReports? = crashDir().map { ScoutPendingReports(dir: $0) }
 
   private static func writeReport(for exception: NSException) {
     guard let dir = crashDir() else { return }
     let report: [String: Any] = [
+      ScoutPendingReports.reportIdKey: UUID().uuidString,
       "crash.type": "nsexception",
       "crash.reason": exception.reason ?? "",
       "crash.nsexception_name": exception.name.rawValue,

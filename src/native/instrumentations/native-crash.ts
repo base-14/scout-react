@@ -35,6 +35,86 @@ import {
  */
 export const EXIT_SPAN_KEY = 'scout.span';
 
+/**
+ * Saved into a pending report the first time it is sent: the context its span
+ * went out with (breadcrumbs, screen, session and user, some of which may come
+ * from the launch that sent it rather than the report) and a tombstone moved
+ * onto it from an exit record. A report sent again, because the launch that
+ * sent it died before the export was confirmed, goes out with the same values.
+ */
+export const REPLAY_CONTEXT_KEY = 'scout.replay_context';
+
+/** The report's own keys a frozen context covers; the user.* keys too. */
+const CONTEXT_ATTR_KEYS: string[] = [
+  ATTR.BREADCRUMBS,
+  'crash.last_screen',
+  'crash.session_source',
+  ATTR.CRASH_USER_SOURCE,
+];
+const CONTEXT_COMMON_KEYS: string[] = [
+  ATTR.SESSION_ID,
+  ATTR.SESSION_START_TIME,
+  ATTR.SCREEN_NAME,
+];
+
+type Attrs = Record<string, string | number | boolean>;
+
+interface ReplayContext {
+  attrs: Attrs;
+  common: Attrs;
+}
+
+function readReplayContext(report: Record<string, unknown>): ReplayContext | null {
+  const raw = report[REPLAY_CONTEXT_KEY];
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ReplayContext>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return { attrs: primitives(parsed.attrs), common: primitives(parsed.common) };
+  } catch {
+    return null;
+  }
+}
+
+function primitives(v: unknown): Attrs {
+  const out: Attrs = {};
+  if (!v || typeof v !== 'object') return out;
+  for (const [k, x] of Object.entries(v)) {
+    if (typeof x === 'string' || typeof x === 'number' || typeof x === 'boolean')
+      out[k] = x;
+  }
+  return out;
+}
+
+const isContextCommonKey = (k: string) =>
+  CONTEXT_COMMON_KEYS.includes(k) || k.startsWith('user.');
+
+/**
+ * The context [attrs] and [common] took from this launch, to save with the
+ * report, and [movedTombstone], one an exit record of the same death handed
+ * over (a report sent again skips that matching).
+ */
+function captureReplayContext(
+  attrs: Attrs,
+  common: Attrs,
+  movedTombstone: string | null,
+): ReplayContext {
+  const ctx: ReplayContext = { attrs: {}, common: {} };
+  for (const k of CONTEXT_ATTR_KEYS) if (k in attrs) ctx.attrs[k] = attrs[k]!;
+  if (movedTombstone) ctx.attrs[ATTR.CRASH_TOMBSTONE] = movedTombstone;
+  for (const [k, v] of Object.entries(common))
+    if (isContextCommonKey(k)) ctx.common[k] = v;
+  return ctx;
+}
+
+/** Replaces what [attrs] and [common] took from this launch with [ctx]. */
+function applyReplayContext(ctx: ReplayContext, attrs: Attrs, common: Attrs): void {
+  for (const k of CONTEXT_ATTR_KEYS) delete attrs[k];
+  for (const k of Object.keys(common)) if (isContextCommonKey(k)) delete common[k];
+  Object.assign(attrs, ctx.attrs);
+  Object.assign(common, ctx.common);
+}
+
 /** `crash.user_source`: the report saved the user who crashed. */
 export const USER_AT_CRASH = 'crash_time';
 /** `crash.user_source`: the report saved none; the user current at drain is used. */
@@ -102,10 +182,22 @@ export function userOfCrash(
   return out;
 }
 
+export interface CrashReaderOptions {
+  /**
+   * Exports the queued spans; rejects when the export failed. A report is
+   * deleted natively only once its span is out, so one whose export failed,
+   * or whose launch died first, is sent again on the next launch.
+   */
+  flushTraces?: () => Promise<unknown>;
+  /** The offline buffer keeps a failed export's spans: delete the reports anyway. */
+  ackOnExportFailure?: boolean;
+}
+
 /** `module` stands in for the native ScoutCrash module in tests. */
 export async function installNativeCrashReader(
   scout: Scout,
   module?: ScoutCrashApi | null,
+  options: CrashReaderOptions = {},
 ): Promise<void> {
   let ScoutCrash: ScoutCrashApi | null = module ?? null;
   if (module === undefined) {
@@ -115,37 +207,57 @@ export async function installNativeCrashReader(
     } catch {}
   }
   if (!ScoutCrash) return;
+  const native = ScoutCrash;
   try {
-    const reports = await ScoutCrash.getPendingCrashes();
+    const reports = await native.getPendingCrashes();
     if (!reports || reports.length === 0) return;
     // Crumbs from the session that crashed. The NDK path bakes its own into
     // the report at signal time; the JVM and exit-info paths have none, and
     // the current in-memory trail belongs to the session that just started.
     const orphanedCrumbs = scout.breadcrumbsManager.orphaned();
     const orphanedJson = scout.breadcrumbsManager.serializeOrphaned();
-    const drainProvenance = await collectDrainProvenance();
+    // Independent reads: together, not one after another. On a busy startup
+    // each storage round trip can take seconds.
+    const [drainProvenance, recentInProcess, loadedAndroid, seenExitRecords] =
+      await Promise.all([
+        collectDrainProvenance(),
+        loadRecentInProcessCrashes(scout.platformAdapter),
+        loadRecentAndroidCrashes(scout.platformAdapter),
+        loadSeenExitRecords(scout.platformAdapter),
+      ]);
+    // A report an earlier launch already sent (and died before its export
+    // was confirmed) goes out again as it went then: its context is saved
+    // with it, and the duplicate matching below already ran for it.
+    const replayContexts = new Map<Record<string, unknown>, ReplayContext>();
+    for (const report of reports) {
+      const ctx = readReplayContext(report);
+      if (ctx) replayContexts.set(report, ctx);
+    }
+    const tombstoneBefore = new Map<Record<string, unknown>, unknown>(
+      reports.map((r) => [r, r[ATTR.CRASH_TOMBSTONE]]),
+    );
     // In-process crashes from this drain and earlier ones that MetricKit may
     // still report again, possibly launches later. Recorded before the
     // disabled-period check on purpose: a crash dropped because RUM was off
     // still has a MetricKit copy that must be dropped too.
-    const recentInProcess = await loadRecentInProcessCrashes(scout.platformAdapter);
     for (const report of reports) {
       const crash = isInProcessCrash(report) ? asInProcessCrash(report) : null;
       if (crash) recentInProcess.push(crash);
     }
-    const enabledReports = reports.filter((r) => !scout.crashHappenedWhileDisabled(r));
+    const enabledReports = reports.filter(
+      (r) => !scout.crashHappenedWhileDisabled(r) && !replayContexts.has(r),
+    );
     const duplicates = findDuplicates(recentInProcess, enabledReports);
     // Android: the OS's exit-info record of a death the in-process handlers
     // already reported. Recorded the same way, for a record that arrives on a
     // later launch, and also before the disabled-period check: the OS copy of
     // a crash dropped because RUM was off is dropped too.
     const recentAndroid: Array<AndroidCrash & { report?: Record<string, unknown> }> =
-      await loadRecentAndroidCrashes(scout.platformAdapter);
+      loadedAndroid;
     for (const report of reports) {
       const crash = asAndroidCrash(report);
       if (crash) recentAndroid.push({ ...crash, report });
     }
-    const seenExitRecords = await loadSeenExitRecords(scout.platformAdapter);
     for (const exit of findExitInfoDuplicates(
       recentAndroid,
       seenExitRecords,
@@ -153,14 +265,22 @@ export async function installNativeCrashReader(
     )) {
       duplicates.add(exit);
     }
+    // Reports dropped on purpose (deleted at once) and sent (deleted once
+    // their spans are exported), by crash.report_id.
+    const dropped: string[] = [];
+    const sent: string[] = [];
     for (const report of reports) {
+      const rawId = report[ATTR.CRASH_REPORT_ID];
+      const reportId = typeof rawId === 'string' ? rawId : '';
       // Persisted by the native handlers while RUM was disabled: dropped (and
-      // cleared below with the rest), never replayed.
-      if (scout.crashHappenedWhileDisabled(report)) continue;
+      // deleted below with the rest), never replayed.
+      if (scout.crashHappenedWhileDisabled(report) || duplicates.has(report)) {
+        if (reportId) dropped.push(reportId);
+        continue;
+      }
       const crashType = String(report['crash.type'] ?? '');
-      if (duplicates.has(report)) continue;
       try {
-        const attrs: Record<string, string | number | boolean> = {
+        const attrs: Attrs = {
           [ATTR.CRASH_TYPE]: String(report['crash.type'] ?? 'unknown'),
           [ATTR.CRASH_REASON]: String(report['crash.reason'] ?? ''),
           [ATTR.ERROR_STACK_TRACE]: String(report['crash.stack_trace'] ?? ''),
@@ -196,6 +316,7 @@ export async function installNativeCrashReader(
         if (!hasOwnCrumbs && orphanedJson) {
           attrs[ATTR.BREADCRUMBS] = orphanedJson;
         }
+        let lastScreen: string | null = null;
         try {
           const crumbs = hasOwnCrumbs
             ? (JSON.parse(ownCrumbs as string) as Array<{
@@ -203,7 +324,7 @@ export async function installNativeCrashReader(
                 message?: string;
               }>)
             : orphanedCrumbs;
-          const lastScreen = lastScreenOf(crumbs);
+          lastScreen = lastScreenOf(crumbs);
           if (lastScreen) attrs['crash.last_screen'] = lastScreen;
         } catch {}
         Object.assign(attrs, drainProvenance);
@@ -215,10 +336,14 @@ export async function installNativeCrashReader(
           attrs[ATTR.CRASH_TYPE] = attrs['crash.error_type'];
         }
         delete attrs['crash.error_type'];
-        const common = scout.commonAttributes();
+        const common = scout.commonAttributes() as Attrs;
         // Written by an earlier launch, which may have run another OTA update
         // (they apply on restart): the running one's ID would be wrong here.
         delete common[ATTR.SCOUT_OTA_ID];
+        // The screen this launch is on is not the crash's: the crashed
+        // session's last one, when its trail names one.
+        delete common[ATTR.SCREEN_NAME];
+        if (lastScreen) common[ATTR.SCREEN_NAME] = lastScreen;
         const crashedSessionId =
           (report['crash.previous_session_id'] as string | undefined) ??
           (report['crash.session_id'] as string | undefined);
@@ -261,6 +386,24 @@ export async function installNativeCrashReader(
             ? SESSION_AT_CRASH
             : SESSION_AT_DELIVERY;
         }
+        const replayed = replayContexts.get(report);
+        if (replayed) {
+          applyReplayContext(replayed, attrs, common);
+        } else if (reportId && typeof native.setPendingCrashContext === 'function') {
+          // Saved before the span goes out, so a launch that sends it again
+          // sends the same context.
+          const before = tombstoneBefore.get(report);
+          const moved =
+            !before && typeof report[ATTR.CRASH_TOMBSTONE] === 'string'
+              ? (report[ATTR.CRASH_TOMBSTONE] as string)
+              : null;
+          try {
+            await native.setPendingCrashContext(
+              reportId,
+              JSON.stringify(captureReplayContext(attrs, common, moved)),
+            );
+          } catch {}
+        }
         if (crashType === METRIC_KIT_HANG) {
           const durationMs = Number(report['crash.hang_duration_ms'] ?? 0);
           // Hangs in one payload share its start; without a window the
@@ -277,6 +420,7 @@ export async function installNativeCrashReader(
             },
             { startTime, endTime: startTime + durationMs },
           );
+          if (reportId) sent.push(reportId);
           continue;
         }
         let startTime: number | undefined;
@@ -307,13 +451,39 @@ export async function installNativeCrashReader(
               : { startTime, endTime: startTime, release },
           );
         }
-      } catch {}
+        if (reportId) sent.push(reportId);
+      } catch {
+        // It would fail the same way on every launch: deleted, as before.
+        if (reportId) dropped.push(reportId);
+      }
     }
-    // Save before clearing: if anything above throws, the reports stay pending
+    // The export starts now, not after the bookkeeping below: the sooner it
+    // is out, the smaller the window in which a dying launch sends it again.
+    const exported: Promise<boolean> | null =
+      sent.length > 0 && options.flushTraces
+        ? Promise.resolve()
+            .then(options.flushTraces)
+            .then(
+              () => true,
+              // Left for the next launch, unless the offline buffer has the spans.
+              () => !!options.ackOnExportFailure,
+            )
+        : null;
+    // Save before deleting: if anything above throws, the reports stay pending
     // and the next drain records them again.
-    await saveRecentInProcessCrashes(scout.platformAdapter, recentInProcess);
-    await saveAndroidState(scout.platformAdapter, recentAndroid, seenExitRecords);
-    await ScoutCrash.clearPendingCrashes();
+    await Promise.all([
+      saveRecentInProcessCrashes(scout.platformAdapter, recentInProcess),
+      saveAndroidState(scout.platformAdapter, recentAndroid, seenExitRecords),
+    ]);
+    const ack = native.ackPendingCrashes?.bind(native);
+    if (!ack) {
+      // An older native module: it can only delete everything it handed out.
+      await native.clearPendingCrashes();
+      return;
+    }
+    if (dropped.length) await ack(dropped);
+    if (sent.length === 0) return;
+    if (exported === null || (await exported)) await ack(sent);
   } catch {}
 }
 /** The screen of the last navigation breadcrumb in a trail. */
@@ -360,7 +530,16 @@ async function collectDrainProvenance(): Promise<Record<string, string | number>
 }
 
 export interface ScoutCrashApi {
+  /**
+   * The saved reports this process hasn't handed out yet, each with a
+   * `crash.report_id` that stays the same until it is deleted.
+   */
   getPendingCrashes(): Promise<Array<Record<string, unknown>>>;
+  /** Deletes every report the last read handed out (older native modules). */
   clearPendingCrashes(): Promise<void>;
+  /** Deletes these reports: their spans are out, or they were dropped. */
+  ackPendingCrashes?(reportIds: string[]): Promise<void>;
+  /** Saves [REPLAY_CONTEXT_KEY] with a report. */
+  setPendingCrashContext?(reportId: string, json: string): Promise<void>;
   isInstalled(): Promise<boolean>;
 }

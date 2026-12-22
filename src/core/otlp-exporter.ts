@@ -25,7 +25,8 @@ import type { LogRecordExporter, ReadableLogRecord } from '@opentelemetry/sdk-lo
  * duplicate-span-ID bug scout-flutter fixed in 0.1.22 by owning the
  * exporter outright (`lib/src/fixed_http_span_exporter.dart`).
  *
- * One `export()` call here is exactly one `fetch()`. Retry policy lives in
+ * One `export()` call here is exactly one request (`fetch()`, or XHR on React
+ * Native, see [sendOtlpJsonXhr]). Retry policy lives in
  * exactly one place: `wrapWithRetry` (`src/core/retry-exporter.ts`), which
  * is off by default.
  */
@@ -33,7 +34,17 @@ export interface OtlpExporterOptions {
   url: string;
   headers?: Record<string, string>;
   timeoutMillis?: number;
+  /** How a payload is POSTed; [sendOtlpJson] (fetch) unless given. */
+  send?: OtlpSend;
 }
+
+/** POSTs one serialized OTLP/JSON payload; resolves on 2xx, rejects otherwise. */
+export type OtlpSend = (
+  url: string,
+  payload: string,
+  headers: Record<string, string>,
+  timeoutMillis: number,
+) => Promise<void>;
 
 const DEFAULT_TIMEOUT_MS = 30000;
 
@@ -80,6 +91,53 @@ export async function sendOtlpJson(
   }
 }
 
+/**
+ * [sendOtlpJson] over `XMLHttpRequest`, for React Native.
+ *
+ * React Native's `fetch` settles its promise from a `setTimeout(0)`, and on
+ * Android JS timers run off the main thread's frames: while the main thread
+ * is hung the response has arrived but the export can't complete. An ANR
+ * reported during the hang then never learns it was delivered, and is sent
+ * again on the next launch if the app dies in the hang. XHR's events need no
+ * timer, and its `timeout` is enforced by the native networking layer.
+ *
+ * Errors carry the same messages `fetch` gives, so retry classification is
+ * unchanged.
+ */
+export function sendOtlpJsonXhr(
+  url: string,
+  payload: string,
+  headers: Record<string, string>,
+  timeoutMillis: number,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve();
+        return;
+      }
+      let body = '';
+      try {
+        body = String(xhr.responseText ?? '').slice(0, 200);
+      } catch {}
+      reject(new OtlpHttpError(xhr.status, body));
+    };
+    xhr.onerror = () => reject(new TypeError('Network request failed'));
+    xhr.ontimeout = () => reject(new TypeError('Network request timed out'));
+    xhr.onabort = () => reject(new Error('Aborted'));
+    try {
+      xhr.open('POST', url, true);
+      xhr.timeout = timeoutMillis;
+      xhr.setRequestHeader('content-type', 'application/json');
+      for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+      xhr.send(payload);
+    } catch (error) {
+      reject(asError(error));
+    }
+  });
+}
+
 interface Serializer<T> {
   serializeRequest(request: T): Uint8Array | undefined;
 }
@@ -95,6 +153,7 @@ function createExportFn<T>(
 ): (items: T, resultCallback: (result: ExportResult) => void) => void {
   const headers = opts.headers ?? {};
   const timeoutMillis = opts.timeoutMillis ?? DEFAULT_TIMEOUT_MS;
+  const send = opts.send ?? sendOtlpJson;
   return (items, resultCallback) => {
     if (isShutdown()) {
       resultCallback({
@@ -115,7 +174,7 @@ function createExportFn<T>(
       resultCallback({ code: ExportResultCode.FAILED, error: asError(error) });
       return;
     }
-    sendOtlpJson(opts.url, payload, headers, timeoutMillis).then(
+    send(opts.url, payload, headers, timeoutMillis).then(
       () => resultCallback({ code: ExportResultCode.SUCCESS }),
       (error: unknown) =>
         resultCallback({ code: ExportResultCode.FAILED, error: asError(error) }),

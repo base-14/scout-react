@@ -18,6 +18,8 @@ export interface ScoutCrashAnrApi {
   getPendingAnrReports?(): Promise<Array<Record<string, unknown>>>;
   ackAnrReport?(reportId: string): Promise<void>;
   setAnrReportSent?(reportId: string, sent: boolean): Promise<void>;
+  /** Merges string fields (JSON object) into a saved report. */
+  setAnrReportFields?(reportId: string, json: string): Promise<void>;
   clearAnrReports?(): Promise<void>;
   addListener?(event: string, cb: (payload: AnrPayload) => void): { remove: () => void };
 }
@@ -273,11 +275,47 @@ async function replayPendingAnrReports(
       continue;
     }
     try {
+      await saveDeliveryFallback(scout, module, reportId, report);
       emitReplayedAnr(scout, report);
       done.push(reportId);
     } catch {}
   }
   acknowledge(done);
+}
+
+/**
+ * A report saved without a session or user takes the ones current now. They
+ * are saved into it (and [report]) before it is sent, so a later launch that
+ * sends it again, because this one died before the export was confirmed,
+ * sends the same.
+ */
+async function saveDeliveryFallback(
+  scout: Scout,
+  module: ScoutCrashAnrApi,
+  reportId: string,
+  report: Record<string, unknown>,
+): Promise<void> {
+  const fields: Record<string, string> = {};
+  const sessionId = report['crash.previous_session_id'];
+  if (typeof sessionId !== 'string' || !sessionId) {
+    const current = scout.commonAttributes();
+    const sid = current[ATTR.SESSION_ID];
+    if (typeof sid === 'string' && sid) {
+      fields['crash.previous_session_id'] = sid;
+      const start = current[ATTR.SESSION_START_TIME];
+      if (typeof start === 'string' && start) fields['crash.session_started_at'] = start;
+    }
+    fields['crash.session_source'] = SESSION_AT_DELIVERY;
+  }
+  if (typeof report[ATTR.CRASH_USER_CONTEXT] !== 'string') {
+    fields[ATTR.CRASH_USER_CONTEXT] = JSON.stringify(scout.userContext());
+  }
+  if (Object.keys(fields).length === 0) return;
+  Object.assign(report, fields);
+  if (typeof module.setAnrReportFields !== 'function') return;
+  try {
+    await module.setAnrReportFields(reportId, JSON.stringify(fields));
+  } catch {}
 }
 
 function emitReplayedAnr(scout: Scout, report: Record<string, unknown>): void {
@@ -308,11 +346,20 @@ function emitReplayedAnr(scout: Scout, report: Record<string, unknown>): void {
   const common = scout.commonAttributes();
   // Saved by an earlier launch, which may have run another OTA update.
   delete common[ATTR.SCOUT_OTA_ID];
+  // The screen this launch is on is not the hang's: only the saved trail's
+  // (in attrs above) is sent.
+  delete common[ATTR.SCREEN_NAME];
   const sessionId = report['crash.previous_session_id'];
   const sessionStart = report['crash.session_started_at'];
   if (typeof sessionId === 'string' && sessionId) common[ATTR.SESSION_ID] = sessionId;
-  // Saved before any session was known: the delivering one stands in.
-  else attrs['crash.session_source'] = SESSION_AT_DELIVERY;
+  // Saved before any session was known: the delivering one stands in (and
+  // was saved into the report by the first launch that sent it).
+  const sessionSource = report['crash.session_source'];
+  if (typeof sessionSource === 'string' && sessionSource) {
+    attrs['crash.session_source'] = sessionSource;
+  } else if (typeof sessionId !== 'string' || !sessionId) {
+    attrs['crash.session_source'] = SESSION_AT_DELIVERY;
+  }
   if (typeof sessionStart === 'string' && sessionStart) {
     common[ATTR.SESSION_START_TIME] = sessionStart;
   }

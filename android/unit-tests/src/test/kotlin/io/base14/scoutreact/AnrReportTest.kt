@@ -507,4 +507,15 @@ class AnrReportTest {
     st.update("gone", mapOf("anr.duration_ms" to 1L))
     assertNull(File(tmp.root, "gone.json").takeIf { it.exists() })
   }
+
+  @Test
+  fun `fields a replay saves into a report come back on the next take`() {
+    val st = store()
+    st.write("a", unrecovered(7, 1_000L, "a"))
+    assertEquals(1, st.takePending(999).size)
+    st.update("a", mapOf("crash.previous_session_id" to "s-delivery", "crash.session_source" to "delivery"))
+    val again = st.takePending(1000).single()
+    assertEquals("s-delivery", again.getString("crash.previous_session_id"))
+    assertEquals("delivery", again.getString("crash.session_source"))
+  }
 }

@@ -413,7 +413,7 @@ await Scout.initialize({
   enableStartupTracking: true,
   enableConnectivityTracking: true,
   enablePerformanceMetrics: true,
-  enableLongTaskDetection: true,
+  enableLongTaskDetection: true,             // web only (RN: enableFrameMetrics)
   enableAnrDetection: true,
   enableFrameMetrics: true,                  // web + RN
   enableMemoryMetrics: true,                 // web + RN

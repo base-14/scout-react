@@ -70,4 +70,14 @@ internal object ScoutExitInfoClassifier {
 
   /** True when a record describes a crash rather than a normal process exit. */
   fun isCrashClass(reasonName: String): Boolean = crashTypeFor(reasonName) != null
+
+  /**
+   * The first watermark, on a launch that has none: records up to it predate
+   * the SDK and are not reported. The newest record the OS has; with none at
+   * all (a fresh install) this process's start, so the first death after it
+   * is reported. Left unset there, the next launch took that death for
+   * history and dropped it, along with the ANR it could have been matched to.
+   */
+  fun initialWatermark(newestRecordMs: Long, processStartMs: Long): Long =
+    if (newestRecordMs > 0L) newestRecordMs else processStartMs
 }

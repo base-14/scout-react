@@ -176,7 +176,7 @@ Every auto-instrumentation can be turned off independently. All default to `true
 | `enableStartupTracking` | `true` | Cold/warm start timing. Emits `app_startup` spans with `app_startup.type` (`cold` \| `warm`), `app_startup.duration` (seconds) and `app_startup.duration_ms` (milliseconds). Native cold start is measured from the OS process start; web cold start from navigation start to `loadEventEnd`. |
 | `enableConnectivityTracking` | `true` | Network type changes (`wifi` → `cellular`), connection quality. |
 | `enablePerformanceMetrics` | `true` | Memory and CPU samples. |
-| `enableLongTaskDetection` | `true` | JS long tasks > `longTaskThresholdMs`. Emits `long_task` spans, and `frozen_frame` spans for tasks ≥ 700 ms. Web reads Long Animation Frames where the browser has them (Chrome 123+) and `longtask` entries elsewhere, never both. Time the page spent hidden, frozen or suspended is not a long task: entries overlapping it are dropped, and `frozen_frame.duration` is capped at `frozenFrameMaxMs`. |
+| `enableLongTaskDetection` | `true` | Web only; ignored on React Native (see below). JS long tasks > `longTaskThresholdMs`. Emits `long_task` spans, and `frozen_frame` spans for tasks ≥ 700 ms. Web reads Long Animation Frames where the browser has them (Chrome 123+) and `longtask` entries elsewhere, never both. Time the page spent hidden, frozen or suspended is not a long task: entries overlapping it are dropped, and `frozen_frame.duration` is capped at `frozenFrameMaxMs`. |
 | `enableAnrDetection` | `true` | RN Android App-Not-Responding watchdog (main and JS threads), running while the SDK is enabled. Emits an `anr` span when the hang ends, or on the next launch if the app died in it. `false` also deletes ANR reports saved by earlier launches. |
 | `enableFrameMetrics` | **`false`** | RN frame rate, slow frames, frozen frames. Emits `react_native.frame.*` metrics + `frozen_frame` spans. Opt-in: highest-volume signal the SDK produces. |
 | `enableMemoryMetrics` | **`false`** | RN/web process memory sampling. Emits `*.memory.*` metrics. Opt-in. |
@@ -188,6 +188,23 @@ Every auto-instrumentation can be turned off independently. All default to `true
 | `enableNetworkTracking` | `true` | Wraps `fetch` / `XMLHttpRequest`. Emits `http.request` spans + provider classification + GraphQL parse. |
 | `enableLogging` | `true` | Allows `Scout.log*()` calls to emit OTLP logs. |
 | `captureConsole` / `capturePrintStatements` | `false` | Mirrors `console.log/info/warn/error/debug` to OTLP logs. Original `console` output preserved. |
+
+### JS-thread stalls on React Native
+
+`enableLongTaskDetection` has no effect on React Native. There, a stalled JS
+thread is reported by:
+
+- **`enableFrameMetrics`** (opt-in, both platforms): the gaps between frames
+  become `long_task` spans (> `longTaskThresholdMs`) and `frozen_frame` spans
+  (≥ 700 ms). A main-thread stall shows up the same way.
+- **`enableAnrDetection`** (Android only): the ANR watchdog watches the JS
+  thread as well as the main one and sends an `anr` span
+  (`anr.source_thread: js`) for a JS hang past `anrThresholdMs`.
+
+iOS has no JS-thread watchdog: `ui_hang` spans (`iosHangThresholdMs`) and
+MetricKit hang reports cover the main thread only. With `enableFrameMetrics`
+off, a JS-thread stall on iOS that leaves the main thread free is not
+reported.
 
 ### `interactionEvents` (web)
 
