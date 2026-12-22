@@ -467,6 +467,23 @@ class AnrMonitorTest {
     assertFalse(s.monitor.hasOpenHang())
   }
 
+  @Test
+  fun `a hang followed through a disable and re-enable is reported once`() {
+    val s = Sim()
+    s.run(1000)
+    s.blockMain(20_000)
+    s.run(6000)
+    s.monitor.draining = true // SDK disabled mid-hang
+    s.run(3000)
+    s.monitor.draining = false // and enabled again, same watchdog
+    s.run(16_000)
+    assertEquals(1, s.of<Detected>("main").size)
+    val reported = s.of<Ended>("main").single()
+    // Ten seconds past detection, counted across the drain: reported as ongoing once.
+    assertEquals(ScoutAnrMonitor.DURATION_ONGOING, reported.durationSource)
+    assertEquals(20_000L, s.events.filterIsInstance<ScoutAnrMonitor.RecoveredAfterReport>().single().durationMs)
+  }
+
   companion object {
     const val POLL = 100L
     const val JS_INTERVAL = 1000L

@@ -25,6 +25,8 @@ import java.util.UUID
 
 class ScoutCrashModule : Module() {
   private var anrWatchdog: ScoutAnrWatchdog? = null
+  /** Stopped from JS, still following a hang open when it was stopped. */
+  private var drainingWatchdog: ScoutAnrWatchdog? = null
 
   /** The host's last pause/resume this module saw; null before the first. */
   @Volatile private var hostResumedSeen: Boolean? = null
@@ -84,6 +86,19 @@ class ScoutCrashModule : Module() {
     AsyncFunction("startAnrDetection") { thresholdMs: Int ->
       android.util.Log.i("ScoutAnrWatchdog", "startAnrDetection JS->native thresholdMs=$thresholdMs")
       if (thresholdMs <= 0) return@AsyncFunction
+      // Turned on again while the last watchdog still follows a hang: it
+      // carries on, so that hang isn't detected a second time.
+      val draining = drainingWatchdog
+      drainingWatchdog = null
+      if (draining != null && draining.thresholdMs == thresholdMs.toLong() &&
+        draining.resumeIfDraining()
+      ) {
+        anrWatchdog?.stop()
+        draining.setJsPaused(!hostResumed())
+        anrWatchdog = draining
+        return@AsyncFunction
+      }
+      draining?.stop()
       anrWatchdog?.stop()
       val reporter = ScoutAnrReporter(
         store = anrStore(),
@@ -135,7 +150,10 @@ class ScoutCrashModule : Module() {
     // JS turned detection off (the SDK was disabled): a hang open now is
     // still followed to its end, so its saved report has its real length.
     AsyncFunction("stopAnrDetection") { ->
-      anrWatchdog?.stopAfterOpenHangs()
+      anrWatchdog?.let {
+        it.stopAfterOpenHangs()
+        drainingWatchdog = it
+      }
       anrWatchdog = null
     }
 

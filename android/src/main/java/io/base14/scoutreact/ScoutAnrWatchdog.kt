@@ -11,7 +11,7 @@ import android.util.Log
  * `SystemClock.uptimeMillis()`.
  */
 class ScoutAnrWatchdog internal constructor(
-  private val thresholdMs: Long,
+  internal val thresholdMs: Long,
   private val onEvent: (ScoutAnrMonitor.Event) -> Unit,
 ) {
   private var watchdogThread: Thread? = null
@@ -20,6 +20,8 @@ class ScoutAnrWatchdog internal constructor(
   @Volatile private var lastJsHeartbeatMs = 0L
   @Volatile private var jsPaused = false
   @Volatile private var drainUntilMs = 0L
+  /** Guards ending a drain against [resumeIfDraining]. */
+  private val drainLock = Any()
   private val mainHandler = Handler(Looper.getMainLooper())
 
   fun start() {
@@ -36,10 +38,14 @@ class ScoutAnrWatchdog internal constructor(
       var pendingMainHeartbeat = false
       var cycle = 0L
       while (running) {
-        if (drainUntilMs > 0L) {
-          monitor.draining = true
-          if (!monitor.hasOpenHang() || SystemClock.uptimeMillis() > drainUntilMs) break
+        val done = synchronized(drainLock) {
+          monitor.draining = drainUntilMs > 0L
+          val over = monitor.draining &&
+            (!monitor.hasOpenHang() || SystemClock.uptimeMillis() > drainUntilMs)
+          if (over) running = false
+          over
         }
+        if (done) break
         if (!pendingMainHeartbeat) {
           pendingMainHeartbeat = true
           mainHandler.post {
@@ -114,6 +120,19 @@ class ScoutAnrWatchdog internal constructor(
     Log.i(TAG, "stop after open hangs")
     lastJsHeartbeatMs = SystemClock.uptimeMillis()
     drainUntilMs = SystemClock.uptimeMillis() + MAX_DRAIN_MS
+  }
+
+  /**
+   * Detection was turned on again while this watchdog, stopped from JS, still
+   * follows an open hang: it carries on as a running watchdog, so that hang
+   * is reported once, by it, instead of being detected again by a new one.
+   * False when it has already stopped.
+   */
+  fun resumeIfDraining(): Boolean = synchronized(drainLock) {
+    if (!running || drainUntilMs == 0L) return@synchronized false
+    drainUntilMs = 0L
+    Log.i(TAG, "resumed while following an open hang")
+    true
   }
 
   private fun fireSafe(event: ScoutAnrMonitor.Event) {
