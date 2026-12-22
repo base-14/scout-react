@@ -88,6 +88,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `enableLongTaskDetection` is documented as web-only: React Native ignores
   it. Docs say how JS-thread stalls are reported there (`enableFrameMetrics`,
   and on Android the ANR watchdog); iOS has no JS-thread watchdog.
+- The `scout.config` diagnostic log's `scout.config.track_long_task`,
+  `track_native_long_tasks` and `track_cross_platform_long_tasks` say what is
+  in effect: on React Native they follow `enableFrameMetrics`, since
+  `enableLongTaskDetection` does nothing there.
+  `scout.config.enable_long_task_detection` still reports the flag as given.
+- The native crash reader reads and writes its duplicate-matching state in
+  parallel: on a busy startup each storage call could take a second or more,
+  which delayed the crash spans.
 
 ### Fixed
 
@@ -133,7 +141,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `anr.recovered` = `"false"`, `anr.duration_source` = `process_exit` even
   though the app lived. The watchdog now follows a hang that is open when
   it is stopped to its end (opening no new one), so the saved report has its
-  real length and says it recovered.
+  real length and says it recovered. Turning the SDK on again while that
+  hang is still open hands it back to the same watchdog, so it is reported
+  once instead of being detected a second time.
+- **Android: a replayed ANR sent again keeps the session and user it was
+  first sent under.** A saved ANR without a session or user takes the
+  delivering launch's (`crash.session_source` = `delivery`). That stand-in
+  is now saved into the report before it is sent, so a later launch that
+  sends it again (the first one died before the export was confirmed) sends
+  the same session, user and `crash.session_source`.
 - **Android: the crash reader no longer deletes reports written after it
   read.** Clearing the pending crash reports deleted the whole directory,
   including a crash (or handed-back exit record) written between the read
