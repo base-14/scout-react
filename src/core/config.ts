@@ -51,6 +51,16 @@ export interface ScoutConfig {
   enableStartupTracking?: boolean;
   enableConnectivityTracking?: boolean;
   enablePerformanceMetrics?: boolean;
+  /**
+   * Web only: `long_task` spans (and `frozen_frame` for tasks ≥ 700 ms) from
+   * the browser's Long Animation Frames / `longtask` entries. Ignored on React
+   * Native. There, JS-thread stalls show up as `long_task` / `frozen_frame`
+   * spans only with `enableFrameMetrics` (off by default), which times the
+   * gaps between frames. Android also has the ANR watchdog
+   * (`enableAnrDetection`), which watches the JS thread as well as the main
+   * one. iOS has no JS-thread watchdog: its `ui_hang` spans and MetricKit hang
+   * reports cover the main thread only.
+   */
   enableLongTaskDetection?: boolean;
   enableAnrDetection?: boolean;
   enableFrameMetrics?: boolean;
